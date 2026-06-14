@@ -1,0 +1,107 @@
+# M5 Hierarchical Forecasting Baselines — Configuration
+# Modify this file to change data subset, hyperparameters, or model toggles.
+
+data:
+  competition:   "m5-forecasting-accuracy"
+  raw_dir:       "data/raw"
+  processed_dir: "data/processed"
+  artifacts_dir: "artifacts"
+
+  # Store subset — keep to 1–2 stores for fast iteration (~3,000 bottom series).
+  # CA_1 alone gives 3,049 item-store series, all 12 hierarchy levels populated.
+  # To add CA_2/CA_3 expand this list (slower, ~9,000 series total for 3 stores).
+  stores:
+    - "CA_1"
+
+forecast:
+  horizon: 28
+
+features:
+  # Lags >= horizon to avoid test-period leakage in direct multi-step forecasting.
+  lags:            [28, 35, 42, 56, 91, 182]
+  rolling_windows: [7, 14, 28, 56]
+
+models:
+  ets_mint:
+    enabled: true
+
+  lightgbm:
+    enabled: true
+    params:
+      # Kaggle M5 top-solution hyperparameters
+      objective:               "tweedie"
+      tweedie_variance_power:  1.1
+      metric:                  "rmse"
+      boosting_type:           "gbdt"
+      learning_rate:           0.05
+      num_leaves:              128
+      min_data_in_leaf:        20
+      feature_fraction:        0.6
+      bagging_fraction:        0.8
+      bagging_freq:            1
+      lambda_l2:               0.1
+      n_estimators:            700   # with early stopping (patience=50)
+
+  clustered_lstm:
+    enabled: true
+    # Clusters are by dept_id (7 departments for CA stores)
+    hidden_size:    64
+    num_layers:     2
+    epochs:         15
+    batch_size:     128
+    learning_rate:  0.001
+
+  nbeats:
+    enabled: true
+    # Uses NBEATS-Interpretable if supported; falls back to N-HiTS
+    epochs:         15
+    batch_size:     128
+    learning_rate:  0.001
+
+  # ── SSM / Mamba models ────────────────────────────────────────────────────
+  s4_global:
+    enabled: true
+    # S4D-Real: diagonal SSM with FFT convolution kernel (O(L log L))
+    # Reference: Gu et al. NeurIPS 2022 (https://arxiv.org/abs/2206.11893)
+    d_model:        64    # channel width
+    d_state:        16    # SSM state dimension per channel
+    n_layers:       4     # number of S4D blocks
+    epochs:         30    # gradient epochs over windowed dataset (stride=7)
+    batch_size:     256
+    learning_rate:  0.001
+
+  mamba_global:
+    enabled: true
+    # Mamba selective SSM: input-dependent B, C, dt (pure PyTorch, MPS-compatible)
+    # Reference: Gu & Dao, ICLR 2024 (https://arxiv.org/abs/2312.00752)
+    d_model:        64
+    d_state:        16    # SSM state dimension
+    d_conv:         4     # depthwise conv width for local context
+    expand:         2     # inner-dim expansion factor (d_inner = expand × d_model)
+    n_layers:       4
+    epochs:         30
+    batch_size:     256
+    learning_rate:  0.001
+
+  mamba_recon:
+    enabled: true
+    # Mamba + differentiable MinT reconciliation fine-tuning
+    # Stage 1 (pre_epochs): standard Mamba MSE training
+    # Stage 2 (recon_epochs): full-dataset forward → S @ ŷ_bottom → hierarchical loss
+    # Architecture identical to mamba_global (overrides below)
+    d_model:        64
+    d_state:        16
+    d_conv:         4
+    expand:         2
+    n_layers:       4
+    pre_epochs:     30    # stage-1 MSE epochs
+    recon_epochs:   10    # stage-2 reconciliation epochs
+    recon_alpha:    0.5   # weight of reconciliation loss (not used in current impl)
+    batch_size:     256
+    learning_rate:  0.001
+
+evaluation:
+  test_days: 28
+  val_days:  28
+
+seed: 42

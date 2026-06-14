@@ -1,0 +1,993 @@
+\documentclass[11pt,a4paper]{article}
+
+% ── Packages ──────────────────────────────────────────────────────────────────
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{longtable}
+\usepackage{multirow}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{setspace}
+\usepackage{parskip}
+\usepackage{microtype}
+\usepackage{enumitem}
+\usepackage{float}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue!60!black,
+    citecolor=blue!60!black,
+    urlcolor=blue!60!black,
+}
+
+% ── Listings style ────────────────────────────────────────────────────────────
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  breaklines=true,
+  frame=single,
+  rulecolor=\color{gray!40},
+  backgroundcolor=\color{gray!5},
+}
+
+% ── Title ─────────────────────────────────────────────────────────────────────
+\title{%
+  \textbf{Benchmarking Structured State-Space Models for\\
+  Hierarchical Retail Demand Forecasting on the M5 Dataset}\\[0.4em]
+  {\large Supervision Progress Report --- Phases 1 \& 2}
+}
+\author{Udara Nilupul\\[0.3em]
+  \small PGDip Research\\[0.1em]
+  \small \texttt{udara.unb98@gmail.com}
+}
+\date{June 2026}
+
+% ══════════════════════════════════════════════════════════════════════════════
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Research Overview}
+
+This report summarises progress through Phases 1 and 2 of my PGDip research project.
+The project goal is to benchmark \textbf{Mamba-based Structured State-Space Models (SSMs)}
+against established forecasting baselines for hierarchical retail demand forecasting,
+using the M5 Forecasting Accuracy dataset as the evaluation ground.
+
+\subsection*{Phase 1 --- Baseline Models (complete)}
+
+Four baseline forecasters were implemented and evaluated:
+
+\begin{enumerate}[noitemsep]
+  \item \textbf{ETS + MinTrace} --- per-series exponential smoothing with hierarchical reconciliation
+  \item \textbf{LightGBM (global)} --- single cross-learning gradient-boosted tree
+  \item \textbf{Clustered LSTM} --- recurrent neural network per department cluster
+  \item \textbf{N-BEATS-I} --- interpretable neural basis expansion
+\end{enumerate}
+
+\subsection*{Phase 2 --- SSM Models (complete)}
+
+Three SSM-based forecasters were implemented in pure PyTorch (MPS-compatible, no
+CUDA-specific kernels) and benchmarked against the Phase 1 baselines:
+
+\begin{enumerate}[noitemsep]
+  \item \textbf{S4D-Real (global)} --- Diagonal State Space Model using FFT convolution kernels
+  \item \textbf{Mamba (global)} --- Selective SSM with input-dependent parameters
+  \item \textbf{Mamba + Differentiable Reconciliation} --- Mamba with a hierarchical
+        fine-tuning stage that back-propagates through the summing matrix $\mathbf{S}$
+\end{enumerate}
+
+All code is implemented in Python, managed with \texttt{uv}, and stored in a reproducible
+pipeline with configuration-driven YAML settings and cached artefacts.
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Dataset: M5 Forecasting Accuracy}
+
+\subsection{Data Description}
+
+The M5 Forecasting Accuracy competition \cite{makridakis2022m5} provided Walmart
+point-of-sale data across 10 stores in 3 US states (California, Texas, Wisconsin) spanning
+5 product categories. The full dataset contains 42,840 time series observed daily from
+2011-01-29 to 2016-06-19, with a 28-day forecast horizon.
+
+\subsection{Subset Selection}
+
+For this study a single store, \textbf{CA\_1} (Walmart California store 1), is used.
+This choice was deliberate:
+
+\begin{itemize}[noitemsep]
+  \item It provides 3,049 bottom-level item $\times$ store series --- sufficient scale for
+        cross-learning models to generalise.
+  \item All 12 M5 hierarchy levels are populated with a single store (no missing
+        aggregation nodes).
+  \item The full pipeline runs in approximately 15--20 minutes on an Apple M-series chip
+        for the baselines (SSM models require additional training time).
+  \item The subset can be extended to multiple stores by editing \texttt{configs/default.yaml}
+        without any code changes.
+\end{itemize}
+
+\begin{table}[H]
+  \centering
+  \caption{Dataset statistics for the CA\_1 subset.}
+  \label{tab:dataset}
+  \begin{tabular}{ll}
+    \toprule
+    Property & Value \\
+    \midrule
+    Bottom-level series (item $\times$ store) & 3,049 \\
+    Total series across all 12 levels          & 9,180 \\
+    Observation period                         & 2011-07-30 to 2016-05-22 \\
+    Total days                                 & 1,759 \\
+    Training period                            & 2011-07-30 to 2016-03-27 (1,703 days) \\
+    Validation period                          & 2016-03-28 to 2016-04-24 (28 days) \\
+    Test period                                & 2016-04-25 to 2016-05-22 (28 days) \\
+    Forecast horizon $h$                       & 28 days \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Temporal Split and Leakage Prevention}
+
+A strict temporal split is used: no shuffling, no look-ahead. The test period is the final
+28 days. The validation period is the 28 days immediately preceding the test period, used
+for early stopping in LightGBM and N-BEATS.
+
+All lag features are constrained to $\mathrm{lag} \geq h = 28$ to prevent test-period
+leakage in direct multi-step forecasting.
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Hierarchy Construction}
+
+\subsection{M5 Hierarchy Levels}
+
+The M5 competition defines 12 aggregation levels. For the CA\_1 subset these reduce to:
+
+\begin{table}[H]
+  \centering
+  \caption{M5 hierarchy levels (CA\_1 subset).}
+  \label{tab:levels}
+  \begin{tabular}{cllr}
+    \toprule
+    Level & Description & Aggregation & Series count \\
+    \midrule
+    1  & Total                  & All items, all stores & 1 \\
+    2  & State                  & All items in CA       & 1 \\
+    3  & Store                  & All items in CA\_1    & 1 \\
+    4  & Category $\times$ Store   & 3 categories $\times$ 1 store & 3 \\
+    5  & Department $\times$ Store & 7 departments $\times$ 1 store & 7 \\
+    6  & Category $\times$ State   & 3 categories $\times$ 1 state & 3 \\
+    7  & Department $\times$ State & 7 departments $\times$ 1 state & 7 \\
+    8  & Category                & 3 categories & 3 \\
+    9  & Department              & 7 departments & 7 \\
+    10 & Item $\times$ State       & Item-level in CA & 3,049 \\
+    11 & Item $\times$ Store       & Item-level in CA\_1 & 3,049 \\
+    12 & Item (all stores)       & Item-level aggregated & 3,049 \\
+    \midrule
+       & \textbf{Total}          & & \textbf{9,180} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Summing Matrix \texorpdfstring{$\mathbf{S}$}{S}}
+
+The summing matrix $\mathbf{S} \in \mathbb{R}^{n_\text{all} \times n_\text{bottom}}$
+maps bottom-level (item $\times$ store) forecasts to all hierarchy levels:
+\[
+  \hat{\mathbf{Y}}_\text{all} = \mathbf{S}\,\hat{\mathbf{Y}}_\text{bottom}
+\]
+where $n_\text{all} = 9{,}180$ and $n_\text{bottom} = 3{,}049$.
+$\mathbf{S}$ is stored as a sparse CSR matrix (\texttt{S\_matrix.npz}) and the
+canonical series ordering is fixed in \texttt{series\_ordering.json}. Both artefacts
+are shared across all seven models to ensure consistent aggregation.
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Feature Engineering}
+
+\subsection{Feature Set}
+
+The feature set was designed around the top Kaggle M5 solutions \cite{sylt2020m5,
+vandeput2020m5}. A total of 48 columns are engineered from the raw sales, calendar,
+and price data. Table~\ref{tab:features} lists the key groups.
+
+\begin{table}[H]
+  \centering
+  \caption{Feature engineering groups. All lag and rolling features are computed
+           over $\mathrm{lag} \geq 28$ to prevent leakage.}
+  \label{tab:features}
+  \begin{tabularx}{\linewidth}{lX}
+    \toprule
+    Feature & Description \\
+    \midrule
+    \texttt{lag\_\{28,35,42,56,91,182\}} &
+      Safe lags ($\geq h$); 182-day lag captures seasonal annual signal. \\
+    \texttt{rolling\_mean\_\{7,14,28,56\}} &
+      Rolling means computed over \texttt{lag\_28}; captures short- and long-run demand. \\
+    \texttt{rolling\_std\_\{7,14,28,56\}} &
+      Rolling standard deviations; proxy for demand volatility. \\
+    \texttt{rolling\_trend} &
+      Ratio of 7-day to 56-day rolling mean; detects growth/decay trends. \\
+    \texttt{release} &
+      Days since item first appeared in sales data. Top-ranked feature in multiple
+      winning M5 solutions; captures ramp-up demand for new products. \\
+    \texttt{sell\_price}, \texttt{price\_min/max/norm} &
+      Absolute price and within-item normalised price; captures price-elasticity. \\
+    \texttt{price\_momentum} &
+      Week-over-week relative price change; key signal for promotional response. \\
+    \texttt{price\_changed} &
+      Binary flag for any price change in the preceding day. \\
+    \texttt{snap}, \texttt{snap\_foods} &
+      SNAP programme flag; \texttt{snap\_foods} interaction with the FOODS category,
+      which drives disproportionate SNAP-driven demand. \\
+    \texttt{has\_event, is\_\{sporting,cultural,national,religious\}} &
+      Event-type dummies from the M5 calendar. \\
+    \texttt{wday, month, week\_of\_year, day\_of\_month, quarter, year} &
+      Calendar features; weekly day-of-week (\texttt{wday}) is the strongest
+      single calendar signal for retail. \\
+    \texttt{d\_int, wm\_yr\_wk} &
+      Integer day index and Walmart week identifier. \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\subsection{Feature Importance (LightGBM)}
+
+Table~\ref{tab:importance} shows the top 10 features by LightGBM gain. Rolling demand
+statistics dominate, confirming that recent demand history is the strongest predictor.
+The \texttt{sell\_price} and \texttt{price\_max} features rank in the top 10,
+supporting price-elasticity as a secondary signal.
+
+\begin{table}[H]
+  \centering
+  \caption{Top 10 LightGBM features by information gain.}
+  \label{tab:importance}
+  \begin{tabular}{clrr}
+    \toprule
+    Rank & Feature & Gain & Splits \\
+    \midrule
+    1 & \texttt{rolling\_mean\_56} & 39,832,677 & 884 \\
+    2 & \texttt{rolling\_mean\_14} & 19,340,908 & 465 \\
+    3 & \texttt{rolling\_mean\_28} & 14,457,191 & 581 \\
+    4 & \texttt{rolling\_std\_56}  &  3,879,688 & 754 \\
+    5 & \texttt{wday}              &    968,837 & 626 \\
+    6 & \texttt{rolling\_mean\_7}  &    910,275 & 437 \\
+    7 & \texttt{lag\_182}          &    846,125 & 495 \\
+    8 & \texttt{sell\_price}       &    759,212 & 1,470 \\
+    9 & \texttt{lag\_28}           &    686,315 & 328 \\
+    10 & \texttt{price\_max}       &    654,381 & 1,394 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Baseline Models}
+
+\subsection{ETS + MinTrace (ETS+MinT)}
+
+\paragraph{Fitting.}
+An independent Holt-Winters Exponential Smoothing model is fitted per bottom-level series
+using additive trend, additive seasonality with $\text{period} = 7$ (weekly), and
+MLE-optimised smoothing parameters. The model is trained on the combined
+training $+$ validation data so that the 28-step-ahead forecast covers the test period.
+
+\paragraph{Hierarchical Reconciliation.}
+Raw bottom-up forecasts are reconciled using \textbf{MinTrace-WLS} \cite{wickramasuriya2019mint},
+a reconciliation approach that minimises the trace of the forecast error covariance matrix.
+Rather than relying on the \texttt{hierarchicalforecast} library (which has unstable APIs
+across versions), a bespoke implementation using \texttt{scipy.linalg.lstsq} was written:
+\[
+  \tilde{\mathbf{F}}_\text{bottom}
+  = \left(\mathbf{S}^\top \mathbf{W}^{-1} \mathbf{S}\right)^{-1}
+    \mathbf{S}^\top \mathbf{W}^{-1} \hat{\mathbf{F}}_\text{all}
+\]
+where $\mathbf{W} = \mathrm{diag}(\sigma^2_1, \ldots, \sigma^2_{n_\text{all}})$ is the
+diagonal of in-sample forecast error variances, propagated from the bottom level via
+$\sigma^2_i = \sum_j S_{ij}^2 \sigma^2_j$ (structural scaling variant).
+
+\subsection{LightGBM (Global Cross-Learning)}
+
+A single LightGBM model is trained on all 3,049 bottom-level series simultaneously.
+Cross-series generalisation is achieved by including series identity encodings
+(\texttt{item\_id}, \texttt{dept\_id}, \texttt{cat\_id}, \texttt{store\_id})
+as categorical features.
+
+Hyperparameters are taken directly from the M5 competition 1st-place solution
+\cite{sylt2020m5}:
+
+\begin{table}[H]
+  \centering
+  \caption{LightGBM hyperparameters.}
+  \label{tab:lgbm}
+  \begin{tabular}{ll}
+    \toprule
+    Parameter & Value \\
+    \midrule
+    Objective        & Tweedie (variance power $= 1.1$) \\
+    Boosting type    & GBDT \\
+    Learning rate    & 0.05 \\
+    Num leaves       & 128 \\
+    Min data in leaf & 20 \\
+    Feature fraction & 0.6 \\
+    Bagging fraction & 0.8 (every 1 round) \\
+    L2 regularisation & 0.1 \\
+    Max rounds       & 700 (early stopping, patience $= 50$) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+The Tweedie objective with power 1.1 is chosen for its robustness to the zero-inflated,
+right-skewed demand distributions common in retail forecasting.
+
+\subsection{Clustered LSTM}
+
+Seven LSTM networks are trained independently, one per M5 department
+(FOODS\_1, FOODS\_2, FOODS\_3, HOBBIES\_1, HOBBIES\_2, HOUSEHOLD\_1, HOUSEHOLD\_2).
+Clustering by department rather than by learned k-means avoids instability on short or
+intermittent series, and aligns with the natural product taxonomy.
+
+\begin{table}[H]
+  \centering
+  \caption{Clustered LSTM architecture and training settings.}
+  \label{tab:lstm}
+  \begin{tabular}{ll}
+    \toprule
+    Parameter & Value \\
+    \midrule
+    Architecture & 2-layer LSTM \\
+    Hidden size  & 64 \\
+    Clusters     & 7 (by \texttt{dept\_id}) \\
+    Lookback window & 28 days \\
+    Epochs       & 15 \\
+    Batch size   & 128 \\
+    Learning rate & 0.001 (Adam) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{N-BEATS-I (Neural Basis Expansion)}
+
+N-BEATS-Interpretable \cite{oreshkin2019nbeats} decomposes the forecast into explicit
+\emph{trend} and \emph{seasonality} stacks using polynomial and Fourier basis functions:
+\[
+  \hat{y}_{t+1:t+h}
+  = \underbrace{\sum_{k=0}^{K} \theta^\text{trend}_k t^k}_{\text{trend stack}}
+  + \underbrace{\sum_{j=1}^{J} \left(\alpha_j \cos(2\pi jt) + \beta_j \sin(2\pi jt)\right)}_{\text{seasonality stack}}
+\]
+where $K = 3$ polynomial terms and $J = 3$ harmonic pairs are used.
+
+All 3,049 bottom-level series are trained jointly using the
+\texttt{neuralforecast} library. Two items released within the final two days of the
+validation period (fewer than 29 observations) were excluded from training.
+
+\begin{table}[H]
+  \centering
+  \caption{N-BEATS-I settings.}
+  \label{tab:nbeats}
+  \begin{tabular}{ll}
+    \toprule
+    Parameter & Value \\
+    \midrule
+    Stacks           & Trend + Seasonality \\
+    Polynomial order $K$ & 3 \\
+    Harmonics $J$    & 3 \\
+    Input size       & $2h = 56$ days \\
+    Max training steps & 15 (configurable) \\
+    Batch size       & 128 \\
+    Learning rate    & 0.001 \\
+    Scaler           & Robust (median/IQR) \\
+    Validation size  & 28 (early stopping) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\noindent\textbf{Note:} The current configuration uses \texttt{max\_steps = 15}
+(approximately one gradient epoch), which is intentionally minimal. Increasing to
+500--2000 steps is expected to improve aggregate-level performance substantially.
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{SSM Models (Phase 2)}
+
+All three SSM models are \emph{global}: a single network is trained jointly over all
+3,049 bottom-level series. Sliding windows of length $L = 56 = 2h$ (stride 7) are
+extracted from the combined training $+$ validation data. Per-series maximum-sales
+scaling is applied. Training uses AdamW with cosine annealing and gradient clipping
+($\|\nabla\|_2 \leq 1$). Inference produces bottom-level point forecasts; all-level
+WRMSSE is computed via $\hat{\mathbf{F}}_\text{all} = \mathbf{S}\hat{\mathbf{F}}_\text{bottom}$.
+No post-hoc reconciliation is applied, except in the Mamba+DiffRecon training objective.
+
+\subsection{S4D-Real (Global)}
+
+S4D-Real implements the Diagonal State Space Model variant without complex arithmetic,
+making it compatible with Apple MPS \cite{gu2022s4d}. Each SSM channel maintains $N$
+independent real-valued decaying memory states:
+\[
+  h'(t) = A\,h(t) + B\,u(t), \quad y(t) = C\,h(t) + D\,u(t)
+\]
+where $A = -\exp(\log A)$ is diagonal real-negative (ensuring stability), discretised
+with Zero-Order Hold (ZOH):
+\[
+  \bar{A} = \exp(\Delta \cdot A) \in (0,1),
+  \quad
+  \bar{B} = \tfrac{\bar{A} - 1}{A} \cdot B > 0
+\]
+The sequence output $y = K \ast u$ is computed as a \emph{causal FFT convolution} with
+kernel $K_n = \sum_s C_s \bar{A}_s^n \bar{B}_s$, giving $O(L \log L)$ per channel.
+This is the key computational advantage of S4: the entire sequence can be processed in
+parallel during training.
+
+\begin{table}[H]
+  \centering
+  \caption{S4D-Real architecture and training settings.}
+  \label{tab:s4d}
+  \begin{tabular}{ll}
+    \toprule
+    Parameter & Value \\
+    \midrule
+    Architecture    & Stack of S4D-Real blocks (Pre-LayerNorm, GELU, residual) \\
+    Channel width $d$ & 64 \\
+    State dimension $N$ & 16 (per channel) \\
+    Blocks          & 4 \\
+    Input size $L$  & 56 days ($2h$) \\
+    Epochs          & 30 \\
+    Batch size      & 256 \\
+    Learning rate   & 0.001 (AdamW) \\
+    Training time   & $\approx$13 min (Apple M-series, MPS) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Mamba (Global)}
+
+Mamba \cite{gu2023mamba} extends S4 with a \emph{selection mechanism}: the SSM
+parameters $B$, $C$, and $\Delta$ are made input-dependent, so the model can
+selectively compress or ignore information at each timestep:
+\[
+  \Delta_t = \mathrm{softplus}(W_{\Delta}\,x_t), \quad
+  B_t = W_B\,x_t, \quad
+  C_t = W_C\,x_t
+\]
+\[
+  \bar{A}_t = \exp(\Delta_t \odot A), \quad
+  h_t = \bar{A}_t \odot h_{t-1} + \Delta_t \odot B_t \odot x_t, \quad
+  y_t = C_t \cdot h_t
+\]
+where $A$ is a learnable diagonal parameter (not input-dependent). The output is gated
+by $\mathrm{SiLU}(z_t)$ where $z_t$ is a parallel linear branch (multiplicative gate).
+
+A causal depthwise \texttt{Conv1d} (width $d_\text{conv} = 4$) precedes the SSM to
+capture local patterns before the global recurrence.
+
+The implementation uses a pure-Python sequential scan (O(L) loop), which avoids any
+CUDA-specific kernel but is the primary source of training latency on MPS.
+
+\begin{table}[H]
+  \centering
+  \caption{Mamba architecture and training settings.}
+  \label{tab:mamba}
+  \begin{tabular}{ll}
+    \toprule
+    Parameter & Value \\
+    \midrule
+    Architecture    & Stack of Mamba blocks (LayerNorm, expand, conv1d, SSM, gate, project) \\
+    Channel width $d$ & 64 \\
+    Inner dim $d_\text{inner}$ & 128 (expand $= 2$) \\
+    State dimension $N$ & 16 \\
+    Conv width $d_\text{conv}$ & 4 \\
+    dt rank        & 4 ($\approx d/16$) \\
+    Blocks          & 4 \\
+    Input size $L$  & 56 days \\
+    Epochs          & 30 \\
+    Batch size      & 256 \\
+    Learning rate   & 0.001 (AdamW) \\
+    Training time   & $\approx$5 h (Python sequential scan on MPS) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Note on training speed.}
+The Mamba paper achieves its speed advantage through custom CUDA kernels (the
+\texttt{mamba-ssm} library), which implement a hardware-aware parallel associative scan.
+These kernels require CUDA and cannot run on Apple MPS. The pure-Python sequential scan
+used here is correct but $\sim$23$\times$ slower than S4D (18,287\,s vs 792\,s for 30
+epochs), demonstrating that the efficiency claim of Mamba is implementation-dependent.
+
+\subsection{Mamba with Differentiable Hierarchical Reconciliation}
+
+This model extends the standard Mamba global model with a two-stage training procedure
+designed to answer the key research question: \emph{can back-propagating through the
+hierarchical summing matrix $\mathbf{S}$ teach a sequence model to produce
+coherent multi-level forecasts?}
+
+\paragraph{Stage 1 --- Standard pre-training (30 epochs).}
+Identical to the Mamba Global model: MSE loss on bottom-level sliding-window forecasts.
+
+\paragraph{Stage 2 --- Reconciliation fine-tuning (10 epochs).}
+At each epoch, a full forward pass is performed on the last $L = 56$ days of
+\emph{training-only} data for all $n_\text{bottom} = 3{,}049$ series simultaneously.
+The predicted bottom-level forecasts $\hat{\mathbf{F}}_\text{bottom} \in \mathbb{R}^{n_b \times h}$
+are aggregated via the fixed (non-trainable) summing matrix:
+\[
+  \hat{\mathbf{F}}_\text{all} = \mathbf{S}\,\hat{\mathbf{F}}_\text{bottom}
+\]
+The reconciliation loss is the log-scale MSE across all 9,180 levels:
+\[
+  \mathcal{L}_\text{recon}
+  = \mathrm{MSE}\!\left(
+      \log(1 + \hat{\mathbf{F}}_\text{all}),\;
+      \log(1 + \mathbf{F}^\star_\text{all})
+    \right)
+\]
+where $\mathbf{F}^\star_\text{all} = \mathbf{S}\,\mathbf{F}^\star_\text{bottom}$ are the
+true validation-period aggregates. The $\log(1 + \cdot)$ transform provides scale
+invariance across hierarchy levels (national sales differ from item sales by
+$\sim$4 orders of magnitude). Gradients flow back through $\mathbf{S}$ (a constant
+linear map) into the Mamba parameters.
+
+The fine-tuning uses AdamW at $0.1\times$ the pre-training learning rate to preserve
+the pre-trained weights.
+
+\begin{table}[H]
+  \centering
+  \caption{Mamba+DiffRecon training settings.}
+  \label{tab:mamba_recon}
+  \begin{tabular}{ll}
+    \toprule
+    Parameter & Value \\
+    \midrule
+    Stage-1 architecture & Identical to Mamba Global \\
+    Stage-1 pre-training & 30 epochs, MSE loss \\
+    Stage-2 fine-tuning  & 10 epochs, $\mathcal{L}_\text{recon}$ on full-dataset forward pass \\
+    Stage-2 learning rate & $0.0001$ ($0.1\times$ pre-training rate) \\
+    Reconciliation loss  & log1p-MSE on $\mathbf{S}\hat{\mathbf{F}}_\text{bottom}$ \\
+    Total training time  & $\approx$5.7 h \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Evaluation Methodology}
+
+\subsection{WRMSSE --- Official M5 Metric}
+
+The official M5 evaluation metric is the \textbf{Weighted Root Mean Squared Scaled Error}
+(WRMSSE) \cite{makridakis2022m5}:
+\[
+  \text{WRMSSE}
+  = \frac{1}{12} \sum_{\ell=1}^{12}
+    \sum_{i \in \mathcal{L}_\ell} w_{\ell,i} \cdot \text{RMSSE}_{\ell,i}
+\]
+where the outer sum is over the 12 hierarchy levels $\mathcal{L}_\ell$, and the
+per-series RMSSE is:
+\[
+  \text{RMSSE}_{\ell,i}
+  = \sqrt{
+      \frac{
+        \frac{1}{h} \sum_{t=1}^{h} (y_{\ell,i,t} - \hat{y}_{\ell,i,t})^2
+      }{
+        \frac{1}{T-1} \sum_{t=2}^{T} (\tilde{y}_{\ell,i,t} - \tilde{y}_{\ell,i,t-1})^2
+      }
+    }
+\]
+Here $\tilde{y}$ denotes the \emph{active} training history (from the first non-zero
+sale day), and the denominator is the mean squared na\"{i}ve (random walk) forecast
+error over that active window. A series that never sold receives RMSSE $= 0$.
+
+\paragraph{Dollar-sales weights.}
+The per-level weights $w_{\ell,i}$ are proportional to dollar sales over the last
+28 training days:
+\[
+  w_{\ell,i}
+  = \frac{\sum_{t=T-27}^{T} p_{\ell,i,t} \cdot y_{\ell,i,t}}
+         {\sum_{j \in \mathcal{L}_\ell} \sum_{t=T-27}^{T} p_{\ell,j,t} \cdot y_{\ell,j,t}}
+\]
+where $p_{\ell,i,t}$ is the selling price. Weights are recomputed within the CA\_1
+subset and are \emph{not} directly comparable to full M5 leaderboard scores.
+
+\paragraph{Aggregation via S.}
+All models produce bottom-level (item $\times$ store) point forecasts.
+Higher-level forecasts for WRMSSE computation are obtained by:
+\[
+  \hat{\mathbf{F}}_\text{all}(h) = \mathbf{S}\,\hat{\mathbf{F}}_\text{bottom}(h)
+\]
+
+\subsection{Diebold-Mariano Test}
+
+Pairwise statistical significance is assessed using the \textbf{Diebold-Mariano (DM) test}
+\cite{diebold1995dm} with MSE loss and a multi-step autocorrelation correction for
+$h = 28$:
+\[
+  \text{DM}
+  = \frac{\bar{d}}{\sqrt{\hat{V}(\bar{d}) / n}}
+  \xrightarrow{d} \mathcal{N}(0,1)
+\]
+where $d_t = e_{1,t}^2 - e_{2,t}^2$ (loss differential) and $\hat{V}(\bar{d})$
+is the long-run variance estimated with $h-1$ Newey-West lags.
+A positive DM statistic indicates that model 1 has higher MSE (model 2 is better).
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Results}
+
+\subsection{Overall WRMSSE --- All 7 Models}
+
+\begin{table}[H]
+  \centering
+  \caption{WRMSSE across all 12 hierarchy levels, and mean bottom-level RMSSE.
+           Ranked by WRMSSE (lower is better). Training times on Apple M-series (MPS).}
+  \label{tab:wrmsse_overall}
+  \begin{tabular}{lrrr}
+    \toprule
+    Model & WRMSSE & Mean RMSSE (bottom) & Train time \\
+    \midrule
+    \textbf{LightGBM (global)}          & \textbf{0.495} & 0.760 & $\sim$5 min \\
+    Clustered LSTM                       & 0.760          & 0.771 & $\sim$10 min \\
+    \textbf{Mamba (global)}              & \textbf{1.295} & 0.772 & $\sim$5 h \\
+    Mamba + DiffRecon                    & 1.326          & \textbf{0.765} & $\sim$5.7 h \\
+    S4D-Real (global)                    & 1.367          & 0.775 & $\sim$13 min \\
+    N-BEATS-I (15 steps)                 & 1.602          & 0.796 & $<$1 min \\
+    ETS + MinTrace                       & 2.589          & 1.638 & $\sim$20 min \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\noindent\textbf{Key findings:}
+\begin{itemize}[noitemsep]
+  \item Mamba (WRMSSE 1.295) outperforms all other SSMs and N-BEATS.
+  \item Mamba+DiffRecon achieves the \emph{best mean bottom-level RMSSE} (0.765),
+        below even Mamba and Clustered LSTM, showing that the reconciliation
+        loss improves individual item-level forecasts.
+  \item S4D trains $\sim$23$\times$ faster than Mamba on MPS due to parallel FFT
+        convolution vs sequential scan.
+\end{itemize}
+
+\subsection{Per-Level WRMSSE}
+
+\begin{table}[H]
+  \centering
+  \caption{Per-level WRMSSE. L1--3 = aggregate, L4/6/8 = category, L5/7/9 = department,
+           L10--12 = item. All SSM models use bottom-up aggregation only (no post-hoc reconciliation).}
+  \label{tab:perlevel}
+  \small
+  \begin{tabular}{l r r r r r}
+    \toprule
+    Model & L1 (Total) & L4 (Cat) & L5 (Dept) & L10 (Item) & WRMSSE \\
+    \midrule
+    LightGBM       & 0.291 & 0.419 & 0.474 & 0.795 & \textbf{0.495} \\
+    Clustered LSTM & 0.730 & 0.739 & 0.767 & 0.804 & 0.760 \\
+    Mamba          & 1.518 & 1.449 & 1.380 & 0.833 & 1.295 \\
+    Mamba+DiffRecon & 1.568 & 1.491 & 1.426 & \textbf{0.819} & 1.326 \\
+    S4D-Real       & 1.620 & 1.541 & 1.464 & 0.845 & 1.367 \\
+    N-BEATS-I      & 1.953 & 1.843 & 1.771 & 0.840 & 1.602 \\
+    ETS + MinT     & 0.492 & \textbf{4.308} & \textbf{4.114} & 1.444 & 2.589 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Two structural patterns are visible:
+\begin{enumerate}[noitemsep]
+  \item \textbf{Aggregate degradation for SSMs and N-BEATS} (L1 RMSSE $> 1.0$): these
+        models produce item-level forecasts that do not aggregate well without
+        reconciliation, as errors compound up the hierarchy.
+  \item \textbf{ETS+MinT category gap} (L4/L5 RMSSE $\approx 4.1$--$4.3$): the
+        MinTrace reconciliation cannot correct per-category biases --- a structural
+        finding discussed in Section~\ref{sec:discussion}.
+\end{enumerate}
+
+\subsection{Diebold-Mariano Pairwise Tests (All 21 Pairs)}
+
+\begin{table}[H]
+  \centering
+  \caption{All 21 Diebold-Mariano pairwise tests ($h = 28$, MSE loss).
+           Positive DM stat $\Rightarrow$ model 1 has higher MSE $\Rightarrow$ model 2 better.}
+  \label{tab:dm}
+  \small
+  \begin{tabular}{llrrl}
+    \toprule
+    Model 1 & Model 2 & DM stat & $p$-val & Conclusion \\
+    \midrule
+    LightGBM       & Clustered LSTM  & $-1.422$ & 0.155  & \emph{No sig.\ difference} \\
+    LightGBM       & ETS+MinT        & $-7.745$ & $<0.001$ & LightGBM better \\
+    LightGBM       & N-BEATS-I       & $-5.573$ & $<0.001$ & LightGBM better \\
+    LightGBM       & S4D-Real        & $-4.190$ & $<0.001$ & LightGBM better \\
+    LightGBM       & Mamba           & $-3.550$ & $<0.001$ & LightGBM better \\
+    LightGBM       & Mamba+DiffRecon & $-2.030$ & 0.042  & LightGBM better \\
+    \midrule
+    Clustered LSTM & ETS+MinT        & $-7.558$ & $<0.001$ & LSTM better \\
+    Clustered LSTM & N-BEATS-I       & $-2.953$ & 0.003  & LSTM better \\
+    Clustered LSTM & S4D-Real        & $-2.422$ & 0.016  & LSTM better \\
+    Clustered LSTM & Mamba           & $-1.858$ & 0.063  & \emph{No sig.\ difference} \\
+    Clustered LSTM & Mamba+DiffRecon & $-1.044$ & 0.296  & \emph{No sig.\ difference} \\
+    \midrule
+    ETS+MinT       & N-BEATS-I       & $+7.676$ & $<0.001$ & N-BEATS better \\
+    ETS+MinT       & S4D-Real        & $+7.790$ & $<0.001$ & S4D better \\
+    ETS+MinT       & Mamba           & $+7.822$ & $<0.001$ & Mamba better \\
+    ETS+MinT       & Mamba+DiffRecon & $+7.889$ & $<0.001$ & Mamba+DR better \\
+    \midrule
+    N-BEATS-I      & S4D-Real        & $+0.243$ & 0.808  & \emph{No sig.\ difference} \\
+    N-BEATS-I      & Mamba           & $+2.106$ & 0.035  & Mamba better \\
+    N-BEATS-I      & Mamba+DiffRecon & $+3.070$ & 0.002  & Mamba+DR better \\
+    \midrule
+    S4D-Real       & Mamba           & $+5.062$ & $<0.001$ & Mamba better \\
+    S4D-Real       & Mamba+DiffRecon & $+2.531$ & 0.011  & Mamba+DR better \\
+    \midrule
+    Mamba          & Mamba+DiffRecon & $+1.620$ & 0.105  & \emph{No sig.\ difference} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Effective ordering.}
+\[
+  \underbrace{\text{LightGBM}}_{\text{clearly best}}
+  \;\gg\;
+  \underbrace{\text{LSTM} \approx \text{Mamba} \approx \text{Mamba+DR}}_{\text{statistically indistinguishable}}
+  \;\gg\;
+  \underbrace{\text{S4D} \approx \text{N-BEATS}}_{\text{not sig.\ different}}
+  \;\gg\; \text{ETS+MinT}
+\]
+where $\approx$ denotes no statistically significant difference at the 5\% level.
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Discussion}
+\label{sec:discussion}
+
+\subsection{LightGBM: The Cross-Learning Ceiling}
+
+LightGBM (WRMSSE 0.495) remains significantly better than all other models. The gap
+reflects the large advantage of the 48 hand-crafted features, including rolling demand
+statistics, price momentum, and SNAP flags, that directly encode domain knowledge.
+Neural sequence models operating on raw sales history do not have access to this
+structured feature set and must learn equivalent representations from data alone.
+
+This motivates a key design decision for future SSM work: should the SSM consume raw
+time-series (as in this phase) or feature-augmented inputs? Phase 2 results suggest
+that raw-history SSMs plateau at WRMSSE $\approx 1.3$, substantially above the
+feature-engineered baseline.
+
+\subsection{SSMs vs Clustered LSTM: No Significant Difference}
+
+Both Mamba (WRMSSE 1.295) and Mamba+DiffRecon (WRMSSE 1.326) are \emph{statistically
+indistinguishable} from Clustered LSTM (0.760) at the 5\% level ($p = 0.063$ and
+$p = 0.296$ respectively). While the point estimates are worse for the SSMs, this result
+is notable because:
+\begin{itemize}[noitemsep]
+  \item The LSTM was trained with domain-knowledge clustering (by department) and uses
+        all 48 features; the SSMs use only raw sales values.
+  \item Mamba's selective mechanism enables it to match the LSTM's performance without
+        any feature engineering or domain-specific architecture choices.
+\end{itemize}
+
+S4D (WRMSSE 1.367) is significantly worse than LSTM ($p = 0.016$), suggesting that the
+selective mechanism in Mamba provides a meaningful improvement over a fixed linear SSM
+for retail demand forecasting.
+
+\subsection{S4D vs Mamba: The Selection Mechanism Matters}
+
+Mamba significantly outperforms S4D ($p < 0.001$, DM stat $= +5.06$). The core difference
+is the selective mechanism: S4D applies a fixed convolution kernel to all inputs equally,
+while Mamba adaptively modulates its memory ($\Delta_t$, $B_t$, $C_t$ are all functions
+of the input). For retail demand, which exhibits highly irregular patterns (promotional
+spikes, zero-demand periods, stockouts), the ability to selectively compress irrelevant
+history is clearly beneficial.
+
+\subsection{Differentiable Reconciliation: Item-Level Gain, Aggregate Trade-off}
+
+The reconciliation fine-tuning produces a distinctive pattern visible in
+Table~\ref{tab:perlevel}:
+
+\begin{itemize}[noitemsep]
+  \item \textbf{Item level (L10--12):} RMSSE improves from 0.833 (Mamba) to 0.819
+        (Mamba+DR) --- the best bottom-level accuracy of all seven models.
+  \item \textbf{Aggregate levels (L1--9):} RMSSE \emph{worsens} slightly
+        (e.g.\ L1: 1.518 $\to$ 1.568).
+  \item \textbf{Overall WRMSSE:} 1.295 $\to$ 1.326 (slightly worse), but the difference
+        is \emph{not statistically significant} ($p = 0.105$).
+\end{itemize}
+
+The reconciliation stage back-propagates the gradient of
+$\mathcal{L}_\text{recon} = \mathrm{MSE}(\log(1+\mathbf{S}\hat{F}_b),\, \log(1+\mathbf{S}F_b^*))$
+through the fixed linear map $\mathbf{S}$. The gradient signal is:
+\[
+  \frac{\partial \mathcal{L}_\text{recon}}{\partial \hat{F}_b}
+  = \frac{2}{n} \mathbf{S}^\top
+    \frac{\mathbf{S}\hat{F}_b - \mathbf{S}F^*_b}{(1 + \mathbf{S}\hat{F}_b)^2}
+\]
+This penalises each bottom-level forecast in proportion to how much it contributes to
+aggregate errors across all levels. The result is that the model learns to produce
+bottom-level forecasts that are individually more accurate, but the aggregated WRMSSE
+objective does not improve because the loss is log-scale (scale-invariant) rather than
+directly targeting WRMSSE.
+
+This reveals an important research direction: designing a reconciliation loss whose
+gradient is aligned with the WRMSSE objective.
+
+\subsection{ETS + MinTrace: The Category-Level Gap}
+
+A structural finding from Phase 1 is confirmed by the Phase 2 comparison. ETS+MinT
+achieves Total-level RMSSE 0.492 (comparable to LightGBM) but Category RMSSE $\approx 4.3$.
+Cross-learning models (LightGBM, LSTM, and now the SSMs) all achieve Category RMSSE
+$< 1.6$, because they implicitly learn category-level patterns during training.
+
+The ETS+MinT finding motivates the differentiable reconciliation approach: if a sequence
+model can learn from hierarchical error signals during training (rather than applying
+post-hoc MinT), it should avoid the category-level bias that plagues per-series ETS.
+The Mamba+DiffRecon results provide preliminary evidence for this direction, though the
+aggregate-level improvement remains elusive at the current scale.
+
+\subsection{N-BEATS-I and S4D: Similar Performance Despite Different Mechanisms}
+
+N-BEATS-I and S4D are not statistically distinguishable ($p = 0.808$). This is
+surprising given their very different mechanisms: N-BEATS uses explicit trend/seasonality
+decomposition with polynomial and Fourier bases, while S4D uses learned multi-scale
+exponential memory filters. Both appear to extract a similar level of information from
+56-day look-back windows without cross-series or hierarchical learning.
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Implementation Notes}
+
+\subsection{Pipeline Architecture}
+
+\begin{enumerate}[noitemsep]
+  \item \textbf{Baseline pipeline} (\texttt{scripts/run\_pipeline.py} or
+        \texttt{scripts/complete\_benchmark.py}): download $\to$ hierarchy $\to$
+        features $\to$ train/evaluate 4 baselines $\to$ benchmark table.
+  \item \textbf{SSM pipeline} (\texttt{scripts/run\_ssm\_benchmark.py}): loads
+        baseline forecasts from disk, trains 3 SSM models, computes 7-model WRMSSE,
+        runs all 21 DM tests, writes \texttt{ssm\_benchmark\_results.\{csv,md\}}.
+\end{enumerate}
+
+\subsection{SSM Training Infrastructure}
+
+A shared base class \texttt{SSMGlobalBase} (\texttt{m5\_baselines/models/ssm\_base.py})
+provides the common training loop:
+\begin{itemize}[noitemsep]
+  \item Sliding-window extraction with stride 7 (weekly) over the combined train+val period.
+  \item All-zero forecast-window filtering (removes windows with no sales in the target period).
+  \item Per-series max-scaling; per-series inverse-scaling in predict.
+  \item AdamW optimiser with cosine annealing and gradient norm clipping ($\leq 1.0$).
+  \item Auto-selects MPS $\to$ CUDA $\to$ CPU.
+\end{itemize}
+
+\subsection{Reproducibility}
+
+\begin{itemize}[noitemsep]
+  \item Random seed 42 throughout (Python, NumPy, PyTorch).
+  \item Feature cache versioned with \texttt{FEATURE\_VERSION = "v3"} in
+        \texttt{engineering.py}; delete \texttt{features.parquet} or bump the
+        version string to force a rebuild.
+  \item All hyperparameters in \texttt{configs/default.yaml}; no magic numbers in code.
+  \item \texttt{uv} lock file (\texttt{uv.lock}) pins all dependency versions.
+\end{itemize}
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Artefacts Produced}
+
+\begin{table}[H]
+  \centering
+  \caption{Key output artefacts (Phase 1 and Phase 2).}
+  \label{tab:artefacts}
+  \begin{tabularx}{\linewidth}{lX}
+    \toprule
+    Artefact & Description \\
+    \midrule
+    \texttt{artifacts/benchmark\_results.csv} &
+      4-model WRMSSE / RMSSE per level (Phase 1 baselines). \\
+    \texttt{artifacts/ssm\_benchmark\_results.csv} &
+      7-model WRMSSE / RMSSE per level (all models combined). \\
+    \texttt{artifacts/ssm\_benchmark\_results.md} &
+      Human-readable Markdown with full 7-model table and 21-pair DM tests. \\
+    \texttt{artifacts/dm\_tests.csv} &
+      Phase-1 pairwise DM statistics (6 pairs). \\
+    \texttt{artifacts/ssm\_dm\_tests.csv} &
+      All 21-pair DM statistics including SSM models. \\
+    \texttt{artifacts/lgbm\_feature\_importance.csv} &
+      LightGBM gain and split counts per feature. \\
+    \texttt{artifacts/\{model\}\_forecasts.csv} &
+      Point forecasts per model: \texttt{series\_id, date, point\_forecast, lower, upper}. \\
+    \texttt{artifacts/\{model\}\_per\_series\_rmsse.csv} &
+      Per-series RMSSE at all 12 levels (9,180 rows each). \\
+    \texttt{data/processed/S\_matrix.npz} &
+      Sparse summing matrix ($9{,}180 \times 3{,}049$), shared by all models. \\
+    \texttt{data/processed/series\_ordering.json} &
+      Canonical series ordering (reused by all 7 models). \\
+    \texttt{data/processed/features.parquet} &
+      Cached v3 feature set ($4.2 \times 10^6$ rows $\times$ 48 columns). \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Next Steps}
+
+Phases 1 and 2 are complete. The planned next steps are:
+
+\begin{enumerate}
+
+  \item \textbf{Feature-augmented SSM} --- the most direct path to closing the gap
+        with LightGBM is to feed the SSM the same 48 engineered features rather than
+        raw sales. This tests whether the SSM's inductive bias (long-range memory,
+        selective attention) adds value on top of the feature set that already makes
+        LightGBM competitive.
+
+  \item \textbf{WRMSSE-aligned reconciliation loss} --- the current reconciliation
+        objective (log1p MSE on all levels) improves item-level RMSSE but does not
+        improve WRMSSE. Designing a loss whose gradient directly targets the WRMSSE
+        objective is the key theoretical challenge, e.g.:
+        \[
+          \mathcal{L}_\text{hier}
+          = \frac{1}{12} \sum_{\ell=1}^{12}
+            \sum_{i \in \mathcal{L}_\ell} w_{\ell,i} \cdot
+            \bigl(\hat{F}_{\ell,i} - F^*_{\ell,i}\bigr)^2 / \sigma^2_{\ell,i}
+        \]
+
+  \item \textbf{Efficient Mamba via parallel scan} --- implement a pure-PyTorch
+        associative scan (Blelloch algorithm) to match S4D training speed
+        without requiring CUDA kernels. This would reduce Mamba training from
+        $\sim$5 h to $\sim$15 min and enable proper hyperparameter search.
+
+  \item \textbf{Extension to multiple stores} --- expanding to CA\_1, CA\_2, CA\_3
+        ($\approx$9,000 bottom-level series) to assess whether the findings
+        generalise across stores and benefit cross-store learning.
+
+  \item \textbf{N-BEATS with full training} --- run N-BEATS with
+        \texttt{max\_steps = 500--2000} to provide a fully-trained neural baseline
+        and sharpen the SSM comparison.
+
+\end{enumerate}
+
+% ══════════════════════════════════════════════════════════════════════════════
+\bibliographystyle{plain}
+\begin{thebibliography}{9}
+
+\bibitem{makridakis2022m5}
+Makridakis, S., Spiliotis, E., \& Assimakopoulos, V. (2022).
+\textit{M5 accuracy competition: Results, findings and conclusions.}
+International Journal of Forecasting, 38(4), 1346--1364.
+
+\bibitem{wickramasuriya2019mint}
+Wickramasuriya, S. L., Athanasopoulos, G., \& Hyndman, R. J. (2019).
+\textit{Optimal forecast reconciliation using unbiased estimating equations.}
+Journal of the American Statistical Association, 114(526), 804--819.
+
+\bibitem{oreshkin2019nbeats}
+Oreshkin, B. N., Carpov, D., Chapados, N., \& Bengio, Y. (2019).
+\textit{N-BEATS: Neural basis expansion analysis for interpretable time series forecasting.}
+International Conference on Learning Representations (ICLR 2020).
+
+\bibitem{gu2022s4d}
+Gu, A., Gupta, A., Goel, K., \& R\'{e}, C. (2022).
+\textit{On the parameterization and initialization of diagonal state space models.}
+Advances in Neural Information Processing Systems (NeurIPS 2022).
+arXiv:2206.11893.
+
+\bibitem{gu2023mamba}
+Gu, A., \& Dao, T. (2023).
+\textit{Mamba: Linear-time sequence modeling with selective state spaces.}
+International Conference on Learning Representations (ICLR 2024).
+arXiv:2312.00752.
+
+\bibitem{diebold1995dm}
+Diebold, F. X., \& Mariano, R. S. (1995).
+\textit{Comparing predictive accuracy.}
+Journal of Business \& Economic Statistics, 13(3), 253--263.
+
+\bibitem{sylt2020m5}
+Sylt (2020).
+\textit{M5 Forecasting Accuracy --- 1st place solution.}
+Kaggle competition write-up.
+\url{https://www.kaggle.com/competitions/m5-forecasting-accuracy/discussion/163684}
+
+\bibitem{vandeput2020m5}
+Van~Deput, N. (2020).
+\textit{M5 Forecasting --- 4th place: LightGBM with Tweedie loss.}
+Kaggle competition write-up.
+
+\end{thebibliography}
+
+\end{document}

@@ -1,0 +1,26 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# python version
+.python-version
+
+# Ds store files
+
+.DS_Store
+
+# events files
+events.*
+
+# all parquet, pt and csv files
+
+*.parquet
+*.csv
+*.pt
