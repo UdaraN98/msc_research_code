@@ -1,6 +1,6 @@
 # M5 Hierarchical Forecasting Baselines
 
-Baseline non-SSM implementations for:
+Implementations for:
 > **"Benchmarking Structured State-Space Models for Hierarchical Retail Demand Forecasting on the M5 Dataset"**  
 > PGDip Research — Udara Nilupul
 
@@ -15,7 +15,39 @@ Baseline non-SSM implementations for:
 | **Clustered LSTM** | One LSTM per department cluster, trained on normalised sales | Representative neural RNN baseline |
 | **N-BEATS-I / N-HiTS** | Interpretable N-BEATS (trend + seasonality) or N-HiTS fallback | Top-3 neural-only M5 submission |
 
-SSM/Mamba models and differentiable reconciliation are **not** implemented here — see `TODO` stubs.
+---
+
+## SSM / Mamba models implemented
+
+A pure-PyTorch, MPS-compatible Mamba (selective SSM) with a parallel
+sequential-scan recurrence, plus seven differentiable hierarchical
+reconciliation losses applied in a Stage-2 fine-tuning step.
+
+| Model | File | Description |
+|---|---|---|
+| **mamba_global** | `m5_baselines/models/mamba_global.py` | Raw Mamba on bottom-level sales only (1-dim input). No reconciliation. |
+| **mamba_feat** | `m5_baselines/models/mamba_feat.py` | Mamba + 22 "safe" features (`SSM_SAFE_FEATURE_COLS` in `ssm_base.py`: lags, rolling stats, price, calendar/SNAP — no target leakage). 23-dim input. |
+| **mamba_recon_\*** | `m5_baselines/models/mamba_recon.py` | Two-stage: Stage 1 = `mamba_global` pre-training, Stage 2 = differentiable reconciliation fine-tuning. `recon_method` selects one of 7 losses (below). |
+| **mamba_recon_feat_\*** | `m5_baselines/models/mamba_recon_feat.py` | Same as `mamba_recon_*` but Stage 1 = `mamba_feat` (feature-augmented, 23-dim input). |
+
+Shared base class `m5_baselines/models/ssm_base.py` provides `set_seed()`,
+the raw/feature input-construction logic, and the `SEQ_LEN` /
+`SSM_SAFE_FEATURE_COLS` constants used by every SSM model.
+
+### Reconciliation losses (`m5_baselines/models/reconciliation_losses.py`)
+
+All losses project bottom-level forecasts to every hierarchy level via the
+summing matrix `S` and compare against the projected actuals:
+
+| `recon_method` | Idea |
+|---|---|
+| `diff_mint_log` | log1p-MSE across the full hierarchy (original method) |
+| `wrmsse` | Differentiable WRMSSE surrogate (MSE / per-series MASE denominator²) |
+| `levelwise` | Per-level MSE normalised by per-level training variance |
+| `projection_ols` | Fixed MinT/OLS orthogonal projection onto the coherent subspace |
+| `erm` | Learnable reconciliation matrix `G`, OLS-initialised, trained jointly |
+| `levelwise_wls` | Per-series MSE weighted by `1/d²_i` (WLS-style) |
+| `sharq_inspired` | Per-level MAE normalised by per-level variance (outlier-robust) |
 
 ---
 
@@ -55,7 +87,37 @@ This runs all stages end-to-end:
 5. **Evaluate** with proper WRMSSE (see below).
 6. **Output** — `artifacts/benchmark_results.{csv,md}`, per-series RMSSE CSVs, `dm_tests.csv`.
 
-> **To regenerate features** after changing `engineering.py`: delete `data/processed/features.parquet` then rerun.
+> **To regenerate features** after changing `engineering.py`: delete `data/processed/features.parquet` then rerun. Run `run_pipeline.py` first — the Mamba ablation below reuses `data/processed/features.parquet`, `S_matrix.npz`, `series_ordering.json`, and `hierarchy_levels.json`.
+
+### Mamba ablation + multi-seed robustness study
+
+```bash
+# single seed (default seed=42, writes to artifacts/seed_42/)
+uv run python scripts/run_mamba_ablation.py
+
+# a specific seed / output dir
+uv run python scripts/run_mamba_ablation.py --seed 1 --artifacts-dir artifacts
+
+# ignore caches and retrain everything from scratch
+uv run python scripts/run_mamba_ablation.py --seed 42 --force
+
+# after running seeds 42, 1, 7 — aggregate into CI tables
+uv run python scripts/aggregate_seeds.py --seeds 42 1 7
+```
+
+`run_mamba_ablation.py` trains/evaluates all 12 Mamba variants (2 baselines +
+7 `mamba_recon_*` + 3 `mamba_recon_feat_*`) for one seed:
+
+- Stage-1 weights are cached to `artifacts/seed_{seed}/mamba_{global,feat}_weights.pt`.
+- Per-variant forecasts are cached to `artifacts/seed_{seed}/{variant}_forecasts.csv` —
+  if present, that variant is skipped entirely (`--force` retrains everything).
+- Writes `mamba_ablation_results.{csv,md}` (per-level WRMSSE for all 12
+  variants) and `mamba_ablation_dm_tests.csv` (pairwise Diebold-Mariano tests).
+
+`aggregate_seeds.py` reads `artifacts/seed_{42,1,7}/mamba_ablation_*` and
+writes seed-aggregated confidence-interval tables to `artifacts/`:
+`multi_seed_leaderboard.{csv,md}`, `multi_seed_level_wrmsse.{csv,md}`,
+`multi_seed_dm_tests.{csv,md}`.
 
 ---
 
@@ -101,13 +163,23 @@ forecasts_all_levels = S @ forecasts_bottom_level
 
 ---
 
-## Extension points for SSM work
+## Known gaps / not yet reconstructed
 
-All extension points are marked with `# TODO` in the code:
+A previous loss of source files affected several model files; the Mamba
+family above has been fully restored. The following were **not** part of
+that restoration — `artifacts/` still holds forecasts/results from when they
+last ran, but the source is currently missing:
 
-- **`scripts/run_pipeline.py`**: add `MambaSSMModel` to `model_registry`; the model receives `S_matrix` directly for differentiable reconciliation.
-- **`m5_baselines/models/base.py`**: `BaseModel` is the base class; SSM models should accept `S_matrix` in `__init__`.
-- **`data/processed/series_ordering.json`**: the `bottom` and `all` lists define the canonical ordering — every model must produce forecasts in this order for the evaluator to aggregate correctly.
+- `m5_baselines/models/s4_feat.py` — feature-augmented S4 (analogous to `mamba_feat.py`). Historical output: `artifacts/s4_feat_*`.
+- `m5_baselines/models/nbeats_full.py` — full-hierarchy N-BEATS variant. Historical output: `artifacts/nbeats_full_*`.
+- Possible minor accompanying tweaks to `s4_global.py` / `nbeats.py`.
+- `scripts/run_multiseed_benchmark.py` and `scripts/validate_ets_mint.py` — referenced by historical artifacts but no longer present; `scripts/aggregate_seeds.py` (present, see above) covers multi-seed aggregation.
+
+**Deliberate additions** beyond the original `run_mamba_ablation.py`: the
+`--seed` and `--artifacts-dir` CLI flags (and the `artifacts/seed_{seed}/`
+output layout) were added during reconstruction so the script lines up with
+`aggregate_seeds.py` and the existing `artifacts/seed_{42,1,7}/` directories.
+The pre-loss version may have hardcoded `artifacts/` and seed 42.
 
 ---
 
@@ -129,15 +201,27 @@ All extension points are marked with `# TODO` in the code:
 
 ```
 artifacts/
-  benchmark_results.csv          # Overall WRMSSE / RMSSE per model
+  benchmark_results.csv          # Overall WRMSSE / RMSSE per model (non-SSM baselines)
   benchmark_results.md           # Human-readable Markdown table
   dm_tests.csv                   # Diebold-Mariano pairwise significance
   lgbm_feature_importance.csv    # LightGBM feature gain/split ranking
   {model}_forecasts.csv          # Point forecasts: series_id, date, point_forecast, lower, upper
   {model}_per_series_rmsse.csv   # Per-series RMSSE at all 12 hierarchy levels
+
+  seed_{42,1,7}/                 # Per-seed Mamba ablation output (run_mamba_ablation.py --seed N)
+    mamba_{global,feat}_weights.pt
+    {variant}_forecasts.csv
+    {variant}_per_series_rmsse.csv
+    mamba_ablation_results.{csv,md}
+    mamba_ablation_dm_tests.csv
+
+  multi_seed_leaderboard.{csv,md}    # aggregate_seeds.py: mean ± std WRMSSE per model across seeds
+  multi_seed_level_wrmsse.{csv,md}   # aggregate_seeds.py: per-level mean ± std for representative models
+  multi_seed_dm_tests.{csv,md}       # aggregate_seeds.py: seed-robust DM significance
+
 data/processed/
   S_matrix.npz                   # Sparse summing matrix (n_all × n_bottom)
-  series_ordering.json           # Canonical series ordering (must be reused by SSM work)
+  series_ordering.json           # Canonical series ordering (reused by all models)
   hierarchy_levels.json          # Series IDs per level
   features.parquet               # Cached feature set
 ```

@@ -1,0 +1,586 @@
+"""
+Mamba Ablation Benchmark
+========================
+Trains every Mamba variant and produces a comprehensive comparison table.
+
+Variants
+--------
+Baseline (no reconciliation):
+  mamba_global              — raw Mamba, no reconciliation
+  mamba_feat                — Mamba + 22 safe features (SSM_SAFE_FEATURE_COLS)
+
+Recon variants (Stage 2 from mamba_global Stage-1 weights):
+  mamba_recon_diff_mint_log — log1p-MSE full hierarchy (original method)
+  mamba_recon_wrmsse        — differentiable WRMSSE surrogate
+  mamba_recon_levelwise     — equal-weight per-level MSE / level variance
+  mamba_recon_projection_ols— MinTrace-OLS coherence projection
+  mamba_recon_erm           — ERM learned reconciliation matrix G
+  mamba_recon_levelwise_wls — WLS weighted by inverse naïve variance
+  mamba_recon_sharq_inspired— per-level MAE (robust to outlier events)
+
+Feature + Recon variants (Stage 2 from mamba_feat Stage-1 weights):
+  mamba_recon_feat_wrmsse
+  mamba_recon_feat_levelwise
+  mamba_recon_feat_sharq_inspired
+
+Caching strategy
+----------------
+  • Base model weights → artifacts/seed_{seed}/mamba_global_weights.pt  (mamba_feat_weights.pt)
+  • Forecast caches    → artifacts/seed_{seed}/{variant_name}_forecasts.csv
+  If a forecast cache exists the variant is skipped entirely.
+  If a weight file exists Stage-1 training is skipped.
+  --force ignores all caches and retrains from scratch.
+
+Seeding
+-------
+  --seed sets the global RNG seed (default 42) and selects the output
+  sub-directory artifacts/seed_{seed}/, so multiple seeds can be run side by
+  side without overwriting each other. Aggregate across seeds with
+  aggregate_seeds.py.
+
+Usage
+-----
+  uv run python scripts/run_mamba_ablation.py
+  uv run python scripts/run_mamba_ablation.py --seed 1
+  uv run python scripts/run_mamba_ablation.py --force
+
+Outputs
+-------
+  artifacts/seed_{seed}/mamba_ablation_results.csv
+  artifacts/seed_{seed}/mamba_ablation_results.md
+  artifacts/seed_{seed}/mamba_ablation_dm_tests.csv
+"""
+
+import argparse
+import copy
+import json
+import logging
+import os
+import sys
+import time
+import traceback
+from pathlib import Path
+
+os.environ.setdefault('KMP_DUPLICATE_LIB_OK', 'True')
+os.environ.setdefault('OMP_NUM_THREADS', '1')
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import numpy as np
+import pandas as pd
+import torch
+import yaml
+from scipy import sparse
+
+from m5_baselines.evaluation.metrics import compute_wrmsse
+from m5_baselines.evaluation.significance import diebold_mariano_test
+from m5_baselines.models.mamba_global import MambaGlobalModel
+from m5_baselines.models.mamba_feat import MambaFeatModel
+from m5_baselines.models.mamba_recon import MambaDiffReconModel
+from m5_baselines.models.mamba_recon_feat import MambaReconFeatModel
+from m5_baselines.models.ssm_base import set_seed
+
+logging.basicConfig(level=logging.INFO, format='%(asctime)s  %(levelname)s  %(message)s')
+log = logging.getLogger(__name__)
+
+RECON_METHODS = ['diff_mint_log', 'wrmsse', 'levelwise', 'projection_ols', 'erm', 'levelwise_wls', 'sharq_inspired']
+FEAT_RECON_METHODS = ['wrmsse', 'levelwise', 'sharq_inspired']
+
+METHOD_DESC = {
+    'mamba_global': 'Raw Mamba — no reconciliation',
+    'mamba_feat': 'Mamba + 22 safe features — no reconciliation',
+    'mamba_recon_diff_mint_log': 'Stage 2 log1p-MSE (original method)',
+    'mamba_recon_wrmsse': 'Stage 2 WRMSSE surrogate',
+    'mamba_recon_levelwise': 'Stage 2 equal-weight per-level MSE',
+    'mamba_recon_projection_ols': 'Stage 2 MinTrace-OLS projection',
+    'mamba_recon_erm': 'Stage 2 ERM learned matrix G',
+    'mamba_recon_levelwise_wls': 'Stage 2 WLS by inverse naïve variance',
+    'mamba_recon_sharq_inspired': 'Stage 2 per-level MAE (outlier-robust)',
+    'mamba_recon_feat_wrmsse': 'Features + Stage 2 WRMSSE surrogate',
+    'mamba_recon_feat_levelwise': 'Features + Stage 2 per-level MSE',
+    'mamba_recon_feat_sharq_inspired': 'Features + Stage 2 per-level MAE',
+}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  Helpers
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _copy_model_state(src, dst):
+    """Deep-copy trained state from src to dst."""
+    dst.net = copy.deepcopy(src.net).to(dst.device)
+    dst.scales_ = dict(src.scales_)
+    dst.history_ = src.history_.copy() if src.history_ is not None else None
+
+    if src.input_mode == 'features':
+        dst.input_mode = src.input_mode
+        dst.feature_cols = list(src.feature_cols)
+        dst.feat_mean_ = dict(src.feat_mean_)
+        dst.feat_std_ = dict(src.feat_std_)
+        dst.feat_history_ = src.feat_history_.copy() if src.feat_history_ is not None else None
+
+
+def _save_weights(model, path: Path):
+    torch.save({
+        'state_dict': model.net.state_dict(),
+        'scales_': model.scales_,
+        'input_mode': model.input_mode,
+        'feature_cols': model.feature_cols,
+        'feat_mean_': model.feat_mean_,
+        'feat_std_': model.feat_std_,
+    }, path)
+    log.info(f'  Weights → {path}')
+
+
+def _load_weights(model, path: Path, train_df: pd.DataFrame, val_df: pd.DataFrame):
+    """Load cached weights; set feature attrs before building network."""
+    state = torch.load(path, map_location=model.device)
+
+    model.input_mode = state['input_mode']
+    model.feature_cols = state['feature_cols']
+    model.feat_mean_ = state['feat_mean_']
+    model.feat_std_ = state['feat_std_']
+
+    if model.net is None:
+        model.net = model._build_network().to(model.device)
+    model.net.load_state_dict(state['state_dict'])
+    model.scales_ = state['scales_']
+
+    needed = ['id', 'date', 'sales']
+    combined = pd.concat([train_df[needed], val_df[needed]]).sort_values(['id', 'date'])
+    combined['date'] = pd.to_datetime(combined['date'])
+    model.history_ = combined
+
+    if model.input_mode == 'features' and model.feature_cols:
+        fcols = ['id', 'date', 'sales'] + model.feature_cols
+        present = [c for c in fcols if c in train_df.columns]
+        fh = pd.concat([train_df[present], val_df[present]]).sort_values(['id', 'date'])
+        fh['date'] = pd.to_datetime(fh['date'])
+        model.feat_history_ = fh
+
+    log.info(f'  Weights loaded ← {path}')
+
+
+def _to_series_df(df: pd.DataFrame) -> pd.DataFrame:
+    out = df[['id', 'date', 'sales']].copy()
+    out['date'] = pd.to_datetime(out['date'])
+    return out
+
+
+def _run_dm_tests(model_preds: dict, test_bottom: pd.DataFrame) -> list:
+    names = list(model_preds.keys())
+    rows = []
+
+    tb = test_bottom.copy()
+    tb['date'] = pd.to_datetime(tb['date'])
+
+    for i in range(len(names)):
+        for j in range(i + 1, len(names)):
+            m1, m2 = names[i], names[j]
+
+            p1 = model_preds[m1].rename(columns={'point_forecast': 'pf1'})
+            p2 = model_preds[m2].rename(columns={'point_forecast': 'pf2'})
+
+            merged = (
+                tb[['id', 'date', 'sales']]
+                .rename(columns={'id': 'series_id'})
+                .merge(p1[['series_id', 'date', 'pf1']], on=['series_id', 'date'])
+                .merge(p2[['series_id', 'date', 'pf2']], on=['series_id', 'date'])
+                .sort_values(['series_id', 'date'])
+            )
+            if merged.empty:
+                continue
+
+            y, f1, f2 = (merged[c].values.astype(float) for c in ('sales', 'pf1', 'pf2'))
+            dm_stat, p_val = diebold_mariano_test(y, f1, f2, h=28, loss='mse')
+
+            if p_val >= 0.05:
+                better = 'neither (p≥0.05)'
+            elif dm_stat > 0:
+                better = m2
+            else:
+                better = m1
+
+            rows.append({
+                'model_1': m1, 'model_2': m2,
+                'DM_stat': round(dm_stat, 4), 'p_value': round(p_val, 4),
+                'better': better,
+            })
+
+    return rows
+
+
+def _ensure_base_weights(model, wt_path: Path, fc_path: Path, train_fn, force: bool) -> bool:
+    """
+    Train or load a base model, ensuring weights are in memory.
+
+    Returns True if model is ready (net set), False on failure.
+    """
+    if model.net is not None:
+        return True
+    if not force and wt_path.exists():
+        try:
+            return True
+        except Exception:
+            return False
+    return False
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  Main
+# ─────────────────────────────────────────────────────────────────────────────
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    parser.add_argument('--force', action='store_true', help='Ignore all caches and retrain from scratch')
+    parser.add_argument('--seed', type=int, default=42, help='Random seed (selects artifacts/seed_{seed}/)')
+    parser.add_argument('--artifacts-dir', default='artifacts', help='Base artifacts directory (default: artifacts)')
+    args = parser.parse_args()
+
+    set_seed(args.seed)
+
+    log.info('======================================================================')
+    log.info('Mamba Ablation Benchmark')
+    log.info('======================================================================')
+
+    with open('configs/default.yaml') as f:
+        config = yaml.safe_load(f)
+
+    proc = Path(config['data']['processed_dir'])
+    horizon = int(config['forecast']['horizon'])
+    art = Path(args.artifacts_dir) / f'seed_{args.seed}'
+    art.mkdir(parents=True, exist_ok=True)
+
+    S_matrix = sparse.load_npz(proc / 'S_matrix.npz')
+    with open(proc / 'series_ordering.json') as f:
+        order = json.load(f)
+    with open(proc / 'hierarchy_levels.json') as f:
+        hierarchy_levels = json.load(f)
+
+    log.info('Loading features …')
+    features_df = pd.read_parquet(proc / 'features.parquet')
+    features_df['date'] = pd.to_datetime(features_df['date'])
+
+    max_day = int(features_df['d_int'].max())
+    test_days = list(range(max_day - horizon + 1, max_day + 1))
+    val_days = list(range(max_day - 2 * horizon + 1, max_day - horizon + 1))
+
+    test_df = features_df[features_df['d_int'].isin(test_days)].copy()
+    val_df = features_df[features_df['d_int'].isin(val_days)].copy()
+    train_df = features_df[~features_df['d_int'].isin(test_days + val_days)].copy()
+
+    log.info(f'Split — train {len(train_df):,} | val {len(val_df):,} | test {len(test_df):,}')
+    log.info(f'Test: {test_df["date"].min().date()} → {test_df["date"].max().date()}')
+
+    train_bottom = train_df[['id', 'date', 'sales', 'sell_price']].copy()
+    test_bottom = test_df[['id', 'date', 'sales']].copy()
+
+    train_s = _to_series_df(train_df)
+    val_s = _to_series_df(val_df)
+
+    model_preds = {}
+    runtimes = {}
+
+    # ── Phase 1a: mamba_global (Stage 1) ────────────────────────────────────
+    log.info('\n──────────────────────────────────────────────────────────────────────')
+    log.info('Phase 1a: mamba_global (Stage 1)')
+    log.info('──────────────────────────────────────────────────────────────────────')
+
+    global_fc_path = art / 'mamba_global_forecasts.csv'
+    global_wt_path = art / 'mamba_global_weights.pt'
+    mamba_global = MambaGlobalModel(config)
+
+    if not args.force and global_fc_path.exists():
+        log.info(f'  Forecast cache hit → {global_fc_path}')
+        model_preds['mamba_global'] = pd.read_csv(global_fc_path, parse_dates=['date'])
+        runtimes['mamba_global'] = None
+    else:
+        t0 = time.perf_counter()
+        try:
+            if not args.force and global_wt_path.exists():
+                _load_weights(mamba_global, global_wt_path, train_s, val_s)
+            else:
+                log.info('  Training mamba_global …')
+                mamba_global.fit(train_s, val_df=val_s)
+                _save_weights(mamba_global, global_wt_path)
+
+            preds = mamba_global.predict(test_df)
+            preds['date'] = pd.to_datetime(preds['date'])
+            preds.to_csv(global_fc_path, index=False)
+
+            elapsed = time.perf_counter() - t0
+            runtimes['mamba_global'] = round(elapsed, 1)
+            model_preds['mamba_global'] = preds
+            log.info(f'  Done ({elapsed:.0f}s) → {global_fc_path}')
+        except Exception:
+            log.error('  mamba_global FAILED')
+            traceback.print_exc()
+
+    recon_variants_missing = [
+        m for m in RECON_METHODS
+        if args.force or not (art / f'mamba_recon_{m}_forecasts.csv').exists()
+    ]
+
+    if mamba_global.net is None and recon_variants_missing:
+        if global_wt_path.exists():
+            try:
+                _load_weights(mamba_global, global_wt_path, train_s, val_s)
+            except Exception:
+                log.error('  Could not load mamba_global weights for Stage 2')
+        else:
+            try:
+                log.info('  Retraining mamba_global (weights missing, needed for Stage 2) …')
+                mamba_global.fit(train_s, val_df=val_s)
+                _save_weights(mamba_global, global_wt_path)
+            except Exception:
+                log.error('  mamba_global retrain FAILED')
+                traceback.print_exc()
+
+    global_ready = mamba_global.net is not None
+
+    # ── Phase 1b: mamba_feat (Stage 1, feature mode) ────────────────────────
+    log.info('\n──────────────────────────────────────────────────────────────────────')
+    log.info('Phase 1b: mamba_feat (Stage 1, feature mode)')
+    log.info('──────────────────────────────────────────────────────────────────────')
+
+    feat_fc_path = art / 'mamba_feat_forecasts.csv'
+    feat_wt_path = art / 'mamba_feat_weights.pt'
+    mamba_feat = MambaFeatModel(config)
+
+    if not args.force and feat_fc_path.exists():
+        log.info(f'  Forecast cache hit → {feat_fc_path}')
+        model_preds['mamba_feat'] = pd.read_csv(feat_fc_path, parse_dates=['date'])
+        runtimes['mamba_feat'] = None
+    else:
+        t0 = time.perf_counter()
+        try:
+            if not args.force and feat_wt_path.exists():
+                _load_weights(mamba_feat, feat_wt_path, train_df, val_df)
+            else:
+                log.info('  Training mamba_feat (22 safe features) …')
+                mamba_feat.fit(train_df, val_df=val_df)
+                _save_weights(mamba_feat, feat_wt_path)
+
+            preds = mamba_feat.predict(test_df)
+            preds['date'] = pd.to_datetime(preds['date'])
+            preds.to_csv(feat_fc_path, index=False)
+
+            elapsed = time.perf_counter() - t0
+            runtimes['mamba_feat'] = round(elapsed, 1)
+            model_preds['mamba_feat'] = preds
+            log.info(f'  Done ({elapsed:.0f}s) → {feat_fc_path}')
+        except Exception:
+            log.error('  mamba_feat FAILED')
+            traceback.print_exc()
+
+    feat_recon_missing = [
+        m for m in FEAT_RECON_METHODS
+        if args.force or not (art / f'mamba_recon_feat_{m}_forecasts.csv').exists()
+    ]
+
+    if mamba_feat.net is None and feat_recon_missing:
+        if feat_wt_path.exists():
+            try:
+                _load_weights(mamba_feat, feat_wt_path, train_df, val_df)
+            except Exception:
+                log.error('  Could not load mamba_feat weights')
+        else:
+            try:
+                log.info('  Retraining mamba_feat (needed for Phase 3) …')
+                mamba_feat.fit(train_df, val_df=val_df)
+                _save_weights(mamba_feat, feat_wt_path)
+            except Exception:
+                log.error('  mamba_feat retrain FAILED')
+                traceback.print_exc()
+
+    feat_ready = mamba_feat.net is not None
+
+    # ── Phase 2: mamba_recon — 7 reconciliation methods ─────────────────────
+    log.info('\n──────────────────────────────────────────────────────────────────────')
+    log.info('Phase 2: mamba_recon — 7 reconciliation methods')
+    log.info('──────────────────────────────────────────────────────────────────────')
+
+    for method in RECON_METHODS:
+        variant_name = f'mamba_recon_{method}'
+        fc_path = art / f'{variant_name}_forecasts.csv'
+
+        if method == 'diff_mint_log':
+            legacy_path = art / 'mamba_recon_forecasts.csv'
+            if not args.force and legacy_path.exists() and not fc_path.exists():
+                import shutil
+                shutil.copy2(legacy_path, fc_path)
+                log.info(f'  {variant_name}: copied from legacy → {fc_path}')
+
+        if not args.force and fc_path.exists():
+            log.info(f'  {variant_name}: forecast cache hit')
+            model_preds[variant_name] = pd.read_csv(fc_path, parse_dates=['date'])
+            runtimes[variant_name] = None
+            continue
+
+        if not global_ready:
+            log.warning(f'  {variant_name}: skipping — mamba_global weights unavailable')
+            continue
+
+        log.info(f'  {variant_name}: Stage 2 fine-tuning …')
+        t0 = time.perf_counter()
+        try:
+            cfg_v = copy.deepcopy(config)
+            mr = dict(cfg_v.get('models', {}).get('mamba_recon', {}))
+            mr['recon_method'] = method
+            mr['pre_epochs'] = 0
+            cfg_v['models']['mamba_recon'] = mr
+
+            model_v = MambaDiffReconModel(cfg_v)
+            _copy_model_state(mamba_global, model_v)
+            model_v.fit(train_s, val_df=val_s, S_matrix=S_matrix, series_order=order, hierarchy_levels=hierarchy_levels)
+
+            preds = model_v.predict(test_df)
+            preds['date'] = pd.to_datetime(preds['date'])
+            preds.to_csv(fc_path, index=False)
+
+            elapsed = time.perf_counter() - t0
+            runtimes[variant_name] = round(elapsed, 1)
+            model_preds[variant_name] = preds
+            log.info(f'    Done ({elapsed:.0f}s) → {fc_path}')
+        except Exception:
+            log.error(f'  {variant_name} FAILED')
+            traceback.print_exc()
+
+    # ── Phase 3: mamba_recon_feat — 3 reconciliation methods ────────────────
+    log.info('\n──────────────────────────────────────────────────────────────────────')
+    log.info('Phase 3: mamba_recon_feat — 3 reconciliation methods')
+    log.info('──────────────────────────────────────────────────────────────────────')
+
+    for method in FEAT_RECON_METHODS:
+        variant_name = f'mamba_recon_feat_{method}'
+        fc_path = art / f'{variant_name}_forecasts.csv'
+
+        if not args.force and fc_path.exists():
+            log.info(f'  {variant_name}: forecast cache hit')
+            model_preds[variant_name] = pd.read_csv(fc_path, parse_dates=['date'])
+            runtimes[variant_name] = None
+            continue
+
+        if not feat_ready:
+            log.warning(f'  {variant_name}: skipping — mamba_feat weights unavailable')
+            continue
+
+        log.info(f'  {variant_name}: Stage 2 fine-tuning …')
+        t0 = time.perf_counter()
+        try:
+            cfg_v = copy.deepcopy(config)
+            for sect in ('mamba_recon', 'mamba_recon_feat'):
+                s = dict(cfg_v.get('models', {}).get(sect, {}))
+                s['recon_method'] = method
+                s['pre_epochs'] = 0
+                s['input_mode'] = 'features'
+                cfg_v['models'][sect] = s
+
+            model_v = MambaReconFeatModel(cfg_v)
+            _copy_model_state(mamba_feat, model_v)
+            model_v.fit(train_df, val_df=val_df, S_matrix=S_matrix, series_order=order, hierarchy_levels=hierarchy_levels)
+
+            preds = model_v.predict(test_df)
+            preds['date'] = pd.to_datetime(preds['date'])
+            preds.to_csv(fc_path, index=False)
+
+            elapsed = time.perf_counter() - t0
+            runtimes[variant_name] = round(elapsed, 1)
+            model_preds[variant_name] = preds
+            log.info(f'    Done ({elapsed:.0f}s) → {fc_path}')
+        except Exception:
+            log.error(f'  {variant_name} FAILED')
+            traceback.print_exc()
+
+    # ── Phase 4: WRMSSE evaluation ──────────────────────────────────────────
+    log.info('\n──────────────────────────────────────────────────────────────────────')
+    log.info('Phase 4: WRMSSE evaluation')
+    log.info('──────────────────────────────────────────────────────────────────────')
+
+    results = []
+    for name, preds in model_preds.items():
+        preds['date'] = pd.to_datetime(preds['date'])
+        try:
+            wres = compute_wrmsse(
+                train_bottom=train_bottom, test_bottom=test_bottom, pred_bottom=preds,
+                S=S_matrix, series_order=order, hierarchy_levels=hierarchy_levels,
+            )
+            row = {
+                'model': name,
+                'wrmsse': round(wres['wrmsse'], 5),
+                'mean_rmsse': round(wres['mean_rmsse'], 5),
+                'runtime_s': runtimes.get(name),
+            }
+            for lvl, val in sorted(wres['per_level'].items()):
+                row[lvl] = round(val, 5)
+            results.append(row)
+
+            wres['per_series']['model'] = name
+            wres['per_series'].to_csv(art / f'{name}_per_series_rmsse.csv', index=False)
+            log.info(f'  {name:44s} WRMSSE={row["wrmsse"]:.5f}')
+        except Exception:
+            log.error(f'  WRMSSE failed for {name}')
+            traceback.print_exc()
+
+    # ── Phase 5: Diebold-Mariano tests ──────────────────────────────────────
+    log.info('\n──────────────────────────────────────────────────────────────────────')
+    log.info('Phase 5: Diebold-Mariano tests')
+    log.info('──────────────────────────────────────────────────────────────────────')
+
+    dm_rows = _run_dm_tests(model_preds, test_bottom)
+    if dm_rows:
+        pd.DataFrame(dm_rows).to_csv(art / 'mamba_ablation_dm_tests.csv', index=False)
+        log.info(f'  {len(dm_rows)} DM tests → {art}/mamba_ablation_dm_tests.csv')
+
+    if not results:
+        log.warning('No results to write.')
+        return
+
+    results_df = pd.DataFrame(results)
+    level_cols = sorted(
+        (c for c in results_df.columns if c.startswith('Level_')),
+        key=lambda s: int(s.split('_')[1]),
+    )
+    ordered = ['model', 'wrmsse', 'mean_rmsse'] + level_cols + ['runtime_s']
+    ordered = [c for c in ordered if c in results_df.columns]
+    results_df = results_df.reindex(columns=ordered)
+
+    results_df.to_csv(art / 'mamba_ablation_results.csv', index=False)
+    md_table = results_df.to_markdown(index=False)
+
+    stores = config['data']['stores']
+    n_bottom = len(order['bottom'])
+
+    with open(art / 'mamba_ablation_results.md', 'w') as f:
+        f.write('# Mamba Ablation Benchmark\n\n')
+        f.write(f'Stores: `{stores}`  |  Horizon: {horizon}d  |  {n_bottom:,} bottom-level series\n\n')
+        f.write('## Models\n\n')
+        f.write('| Variant | Description |\n|---|---|\n')
+        for n in results_df['model']:
+            f.write(f'| {n} | {METHOD_DESC.get(n, n)} |\n')
+        f.write('\n')
+        f.write(
+            '**Stage-1 base** for `mamba_recon_*` = `mamba_global` pretrained weights.  \n'
+            '**Stage-1 base** for `mamba_recon_feat_*` = `mamba_feat` pretrained weights.  \n'
+            '**Safe features** = SSM_SAFE_FEATURE_COLS (22: lags, rolling, price, release).  \n'
+            'No post-hoc reconciliation applied at inference for any variant.\n\n'
+        )
+        f.write('## Per-Level WRMSSE (official M5 formula)\n\n')
+        f.write(md_table + '\n\n')
+        if dm_rows:
+            f.write('## Diebold-Mariano Pairwise Tests\n\n')
+            f.write(pd.DataFrame(dm_rows).to_markdown(index=False) + '\n\n')
+        f.write('## Notes\n\n')
+        f.write('- WRMSSE = (1/12) Σ_l level-WRMSSE (official M5 formula).\n')
+        f.write('- Stage-2 fine-tuning: 10 epochs, lr×0.1, AdamW.\n')
+        f.write('- ERM: reconciliation matrix G (n_bottom×n_all) trained jointly; OLS-initialised.\n')
+        f.write('- DM test: d = e₁²−e₂²; positive stat → model_1 higher loss → model_2 better.\n')
+
+    log.info('\n======================================================================')
+    log.info('Ablation results:\n' + md_table)
+    log.info('======================================================================')
+    log.info(f'Saved → {art}/mamba_ablation_results.{{csv,md}}')
+    log.info('Done.')
+
+
+if __name__ == '__main__':
+    main()

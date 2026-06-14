@@ -7,30 +7,20 @@ Extends MambaGlobalModel with a two-stage training procedure:
     Minimise MSE on bottom-level sliding-window forecasts.
 
   Stage 2 — Reconciliation fine-tuning:
-    At each epoch, perform a single full-dataset forward pass over the last
-    SEQ_LEN days of training data for ALL n_bottom series simultaneously.
-    Aggregate the bottom-level predictions via the summing matrix S:
+    At each epoch, run the pre-trained network on the most recent SEQ_LEN
+    days of history for every bottom-level series in a single forward pass,
+    project the resulting forecasts up to every level of the hierarchy via
+    the summing matrix S, and minimise a reconciliation loss (selected by
+    recon_method) between the projected forecasts and the projected
+    validation-period actuals. Gradients flow back through S into the
+    shared network weights, so Stage 2 nudges the whole model towards
+    forecasts that are coherent across the hierarchy — not just accurate at
+    the bottom level.
 
-        ŷ_all = S @ ŷ_bottom                   (differentiable, fixed S)
-
-    Then compute a per-level loss comparing ŷ_all against the true
-    validation-period aggregates:
-
-        L_recon = Σ_l  MSE(log1p(ŷ_all[level l]), log1p(y_all[level l]))
-
-    log1p is used for scale-invariance across hierarchy levels (total national
-    sales vs individual item sales differ by ~4 orders of magnitude).
-
-    Gradients flow back through S (a constant linear map) into the Mamba
-    parameters, teaching the model to produce bottom-level forecasts whose
-    *aggregated* values are accurate — a property not enforced by standard MSE.
-
-Design note on the reconciliation loss
----------------------------------------
-The standard MinTrace-WLS formula post-processes *fixed* base forecasts.
-Here, we differentiate *through* the projection to update the model weights
-so that aggregate accuracy is built into the base forecasts before any
-post-hoc reconciliation is applied.
+recon_method selects one of SUPPORTED_METHODS from reconciliation_losses
+(diff_mint_log, wrmsse, levelwise, projection_ols, erm, levelwise_wls,
+sharq_inspired). Methods in _LEVEL_STATS_METHODS additionally require
+hierarchy_levels (passed to fit()) to compute per-level statistics.
 
 References
 ----------
@@ -39,16 +29,19 @@ Wickramasuriya et al. "Optimal Forecast Reconciliation." JASA 2019.
 """
 
 import logging
+
 import numpy as np
 import pandas as pd
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
 from .mamba_global import MambaGlobalModel
 from .ssm_base import SEQ_LEN
+from .reconciliation_losses import SUPPORTED_METHODS, build_reconciliation_loss, compute_level_stats
 
 logger = logging.getLogger(__name__)
+
+_LEVEL_STATS_METHODS = frozenset({'levelwise_wls', 'levelwise', 'sharq_inspired', 'wrmsse'})
 
 
 class MambaDiffReconModel(MambaGlobalModel):
@@ -59,152 +52,166 @@ class MambaDiffReconModel(MambaGlobalModel):
       None — everything is read from config['models']['mamba_recon'].
 
     Additional fit() kwargs:
-      S_matrix     : scipy.sparse CSR matrix (n_all × n_bottom)
-      series_order : dict with 'bottom' (list of n_bottom series IDs in S-column order)
-                     and 'all' (list of n_all series IDs in S-row order)
+      S_matrix         : scipy.sparse CSR matrix (n_all x n_bottom)
+      series_order     : dict {'bottom': [...], 'all': [...]}
+      hierarchy_levels : dict {'Level_1': [...], ..., 'Level_12': [...]}
+                         required when recon_method is one of
+                         _LEVEL_STATS_METHODS.
     """
 
     def __init__(self, config: dict):
-        # Read from mamba_recon section; fall back to mamba_global defaults
         cfg_recon = config.get('models', {}).get('mamba_recon', {})
         cfg_mamba = config.get('models', {}).get('mamba_global', {})
-        cfg       = {**cfg_mamba, **cfg_recon}   # recon overrides mamba defaults
+        cfg = dict(cfg_mamba)
+        cfg.setdefault('epochs', cfg_recon.get('pre_epochs', 30))
+        super().__init__({'models': {'mamba_global': cfg}})
 
-        # Inject merged config under mamba_global so parent __init__ reads it
-        config = dict(config)
-        config.setdefault('models', {})
-        config['models'] = dict(config['models'])
-        config['models']['mamba_global'] = cfg
+        self.pre_epochs = int(cfg_recon.get('pre_epochs', self.epochs))
+        self.recon_epochs = int(cfg_recon.get('recon_epochs', 10))
+        self.recon_alpha = float(cfg_recon.get('recon_alpha', 0.5))
 
-        super().__init__(config)
+        recon_method = cfg_recon.get('recon_method', 'diff_mint_log')
+        if recon_method not in SUPPORTED_METHODS:
+            raise ValueError(f"Unsupported recon_method={recon_method}. Choose from: {sorted(SUPPORTED_METHODS)}")
+        self.recon_method = recon_method
 
-        self.pre_epochs   = cfg_recon.get('pre_epochs',  cfg.get('epochs', 30))
-        self.recon_epochs = cfg_recon.get('recon_epochs', 10)
-        self.recon_alpha  = cfg_recon.get('recon_alpha',  0.5)
-        self.epochs       = self.pre_epochs  # parent trains for pre_epochs
-
-    # ── fit ───────────────────────────────────────────────────────────────────
-    def fit(self, train_df: pd.DataFrame, val_df: pd.DataFrame = None,
-            S_matrix=None, series_order: dict = None, **kwargs):
+    def fit(self, train_df, val_df=None, S_matrix=None, series_order=None, hierarchy_levels=None, **kwargs):
         """
         Parameters
         ----------
-        train_df / val_df : columns 'id', 'date', 'sales' (or full features_df)
-        S_matrix          : scipy sparse (n_all × n_bottom) — the summing matrix
-        series_order      : {'bottom': [...], 'all': [...]} canonical ID orderings
+        train_df / val_df : columns 'id', 'date', 'sales'
+        S_matrix          : scipy sparse (n_all x n_bottom)
+        series_order      : {'bottom': [...], 'all': [...]}
+        hierarchy_levels  : {'Level_1': [...], ..., 'Level_12': [...]}
+                            Required for wrmsse / levelwise / levelwise_wls
+                            / sharq_inspired.
         """
-        # ── Stage 1: standard pre-training ───────────────────────────────────
-        logger.info("Stage 1: Mamba pre-training with standard MSE loss …")
-        super().fit(train_df, val_df)  # sets self.net, self.scales_, self.history_
+        logger.info('Stage 1: Mamba pre-training with standard MSE loss …')
+        if self.pre_epochs == 0:
+            if self.net is None or not self.scales_:
+                raise RuntimeError(
+                    'pre_epochs=0 requires pre-initialised net and scales_. '
+                    'Copy from a trained MambaGlobalModel before calling fit().'
+                )
+            logger.info('Stage 1 skipped (pre_epochs=0) — using provided weights.')
+        else:
+            super().fit(train_df, val_df, **kwargs)
 
         if S_matrix is None or series_order is None:
-            logger.warning(
-                "S_matrix / series_order not supplied; skipping reconciliation stage."
-            )
-            return
+            logger.warning('S_matrix / series_order not supplied — skipping reconciliation stage.')
+            return self.history_
 
-        # ── Stage 2: reconciliation fine-tuning ──────────────────────────────
-        logger.info(
-            f"Stage 2: differentiable reconciliation fine-tuning "
-            f"({self.recon_epochs} epochs, α={self.recon_alpha}) …"
-        )
-        self._reconciliation_finetune(train_df, val_df, S_matrix, series_order)
+        needed = ('id', 'date', 'sales')
+        dfs = [train_df[[*needed]]]
+        if val_df is not None:
+            dfs.append(val_df[[*needed]])
+        combined = pd.concat(dfs, ignore_index=True)
+        combined['date'] = pd.to_datetime(combined['date'])
+        combined = combined.sort_values(['id', 'date'])
 
-    # ── reconciliation fine-tuning ────────────────────────────────────────────
-    def _reconciliation_finetune(self, train_df, val_df, S_matrix, series_order):
+        logger.info(f'Stage 2: reconciliation fine-tuning ({self.recon_epochs} epochs, method={self.recon_method}) …')
+        self._reconciliation_finetune(combined, val_df, S_matrix, series_order, hierarchy_levels)
+
+        return self.history_
+
+    def _build_recon_context(self, train_df, bottom_ids) -> torch.Tensor:
         """
-        Stage-2 training.
+        Build context tensor for the reconciliation forward pass.
 
-        At each epoch:
-          1. Full forward pass on the last SEQ_LEN days of train data
-             for ALL bottom-level series → ŷ_bottom  (n_bottom, H), normalised.
-          2. Convert to original scale.
-          3. Aggregate via S: ŷ_all = S_t @ ŷ_bottom_orig.
-          4. Compare with true_all = S_t @ true_bottom_orig (val actuals).
-          5. Hierarchical loss = MSE(log1p(ŷ_all), log1p(true_all)).
-          6. Backprop, update.
+        Returns
+        -------
+        X_ctx : (n_bottom, SEQ_LEN, input_dim) float32 tensor on self.device
+                Raw mode: input_dim=1 (normalised sales only).
+                Feature mode: input_dim=23 (overridden in MambaReconFeatModel).
         """
-        bottom_ids = series_order['bottom']   # canonical column order of S
-        n_bottom   = len(bottom_ids)
-        H          = self.horizon
+        n_bottom = len(bottom_ids)
+        ctx_arr = np.zeros((n_bottom, SEQ_LEN, 1), dtype=np.float32)
 
-        # ── Build S tensor ────────────────────────────────────────────────────
-        S_dense   = S_matrix.toarray().astype(np.float32)   # (n_all, n_bottom)
-        S_tensor  = torch.tensor(S_dense, device=self.device)
-
-        # ── Build scale tensor (same order as bottom_ids) ─────────────────────
-        scales_arr = np.array(
-            [self.scales_.get(uid, 1.0) for uid in bottom_ids], dtype=np.float32
-        )
-        scales_t = torch.tensor(scales_arr, device=self.device)  # (n_bottom,)
-
-        # ── Prepare context: last SEQ_LEN of train-only for each bottom series ─
-        needed    = ['id', 'date', 'sales']
-        train_only = train_df[needed].copy()
+        needed = ('id', 'date', 'sales')
+        train_only = train_df[[*needed]].copy()
         train_only['date'] = pd.to_datetime(train_only['date'])
 
-        ctx_arr = np.zeros((n_bottom, SEQ_LEN), dtype=np.float32)
         for i, uid in enumerate(bottom_ids):
             scale = self.scales_.get(uid, 1.0)
-            hist  = (
-                train_only[train_only['id'] == uid]
-                .sort_values('date')['sales']
-                .values.astype(np.float32)
-            )
+            hist = train_only[train_only['id'] == uid].sort_values('date')['sales'].values.astype(np.float32) / scale
             if len(hist) < SEQ_LEN:
-                hist = np.concatenate(
-                    [np.zeros(SEQ_LEN - len(hist), dtype=np.float32), hist]
-                )
-            ctx_arr[i] = hist[-SEQ_LEN:] / scale
+                hist = np.concatenate([np.zeros(SEQ_LEN - len(hist), dtype=np.float32), hist])
+            ctx_arr[i, :, 0] = hist[-SEQ_LEN:]
 
-        X_ctx = torch.tensor(ctx_arr, device=self.device).unsqueeze(-1)  # (n_b, L, 1)
+        return torch.tensor(ctx_arr).to(device=self.device)
 
-        # ── Prepare val targets: first H steps of val period ──────────────────
-        val_only = (val_df[needed].copy() if val_df is not None
-                    else train_df[needed].copy())
+    def _compute_level_stats(self, train_df, S_matrix, series_order, hierarchy_levels) -> tuple:
+        """
+        Build level_idx_arrays and level_stats from training data.
+
+        Uses sparse S @ train_mat_bottom to get per-aggregate-series actuals,
+        then calls reconciliation_losses.compute_level_stats().
+        """
+        logger.info('Computing level statistics for reconciliation loss …')
+        bottom_ids = series_order['bottom']
+        all_ids = series_order['all']
+
+        pivot = (
+            train_df[['id', 'date', 'sales']]
+            .assign(date=lambda df: pd.to_datetime(df['date']))
+            .pivot_table(index='id', columns='date', values='sales', fill_value=0.0)
+            .reindex(index=bottom_ids)
+            .fillna(0.0)
+        )
+        train_mat_b = pivot.values.astype(np.float64)
+        train_A = S_matrix.dot(train_mat_b)
+
+        return compute_level_stats(train_A, hierarchy_levels, all_ids, device=str(self.device))
+
+    def _reconciliation_finetune(self, train_df, val_df, S_matrix, series_order, hierarchy_levels):
+        bottom_ids = series_order['bottom']
+        n_bottom = len(bottom_ids)
+        H = self.horizon
+
+        S_dense = S_matrix.toarray().astype(np.float32)
+        S_tensor = torch.tensor(S_dense, device=self.device)
+
+        scales_arr = np.array([self.scales_.get(uid, 1.0) for uid in bottom_ids], dtype=np.float32)
+        scales_t = torch.tensor(scales_arr, device=self.device)
+
+        X_ctx = self._build_recon_context(train_df, bottom_ids)
+
+        needed = ('id', 'date', 'sales')
+        val_only = val_df[[*needed]].copy()
         val_only['date'] = pd.to_datetime(val_only['date'])
-        # Sort dates once for all series
-        val_dates_global = sorted(val_only['date'].unique())[:H]
 
         true_arr = np.zeros((n_bottom, H), dtype=np.float32)
         for i, uid in enumerate(bottom_ids):
-            scale = self.scales_.get(uid, 1.0)
-            sub   = val_only[val_only['id'] == uid].sort_values('date')
-            vals  = sub['sales'].values.astype(np.float32)[:H]
+            sub = val_only[val_only['id'] == uid].sort_values('date')
+            vals = sub['sales'].values.astype(np.float32)
             if len(vals) < H:
                 vals = np.concatenate([vals, np.zeros(H - len(vals), dtype=np.float32)])
-            true_arr[i] = vals / scale
+            true_arr[i] = vals[:H]
+        true_bottom_orig = torch.tensor(true_arr, device=self.device)
 
-        Y_true = torch.tensor(true_arr, device=self.device)  # (n_b, H) normalised
+        if self.recon_method in _LEVEL_STATS_METHODS and hierarchy_levels is None:
+            raise ValueError(f'recon_method={self.recon_method} requires hierarchy_levels. Pass hierarchy_levels to fit().')
 
-        # Precompute true aggregates in original scale once (fixed target)
-        true_bottom_orig = Y_true * scales_t.unsqueeze(-1)   # (n_b, H)
-        true_all_orig    = S_tensor @ true_bottom_orig        # (n_all, H)
-        true_all_log1p   = torch.log1p(true_all_orig.clamp(min=0))
+        level_idx_arrays, level_stats_dict = None, None
+        if self.recon_method in _LEVEL_STATS_METHODS:
+            level_idx_arrays, level_stats_dict = self._compute_level_stats(train_df, S_matrix, series_order, hierarchy_levels)
 
-        # ── Fine-tuning loop ──────────────────────────────────────────────────
-        opt = torch.optim.AdamW(
-            self.net.parameters(), lr=self.lr * 0.1, weight_decay=1e-4
-        )
+        loss_fn = build_reconciliation_loss(self.recon_method, S_tensor, level_idx_arrays, level_stats_dict).to(self.device)
+
+        params = list(self.net.parameters())
+        if self.recon_method == 'erm':
+            params = params + loss_fn.erm_params()
+        opt = torch.optim.AdamW(params, lr=self.lr * 0.1, weight_decay=0.0001)
 
         self.net.train()
         for epoch in range(self.recon_epochs):
             opt.zero_grad()
-
-            # Forward on all bottom series in one batch
-            pred_bottom_n    = self.net(X_ctx)                           # (n_b, H)
-            pred_bottom_orig = pred_bottom_n * scales_t.unsqueeze(-1)    # (n_b, H)
-            pred_all_orig    = S_tensor @ pred_bottom_orig               # (n_all, H)
-            pred_all_log1p   = torch.log1p(pred_all_orig.clamp(min=0))
-
-            recon_loss = F.mse_loss(pred_all_log1p, true_all_log1p)
-            recon_loss.backward()
-            nn.utils.clip_grad_norm_(self.net.parameters(), max_norm=1.0)
+            pred_n = self.net(X_ctx)
+            pred_orig = pred_n * scales_t.unsqueeze(-1)
+            loss = loss_fn(pred_orig, true_bottom_orig)
+            loss.backward()
+            nn.utils.clip_grad_norm_(params, max_norm=1.0)
             opt.step()
+            logger.info(f'  Recon epoch {epoch + 1}/{self.recon_epochs} | method={self.recon_method} | loss={loss.item():.5f}')
 
-            logger.info(
-                f"  Recon epoch {epoch+1}/{self.recon_epochs} | "
-                f"recon_loss={recon_loss.item():.5f}"
-            )
-
-        logger.info("Reconciliation fine-tuning complete.")
+        logger.info('Reconciliation fine-tuning complete.')
