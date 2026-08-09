@@ -466,15 +466,45 @@ every fixed Stage-2 baseline.
 
 ### Phase 4 — Summary
 
-**Ran, seed 42:**
+**Master results table — every model trained, all reporting periods.**
+WRMSSE is CA_1 subset, h=28, dollar-sales-weighted, lower is better.
+"Multi-seed" = mean ± std over seeds {1, 7, 42} where that check was run;
+`†` flags relative std > 5% (unstable across seeds). Detailed per-level
+breakdowns and pairwise DM significance for each group are in the
+corresponding section above.
 
-| Variant | WRMSSE | vs. prior best (`projection_ols`, 0.901) |
-|---|---:|---|
-| `mamba_recon_learned_mint_treescan` (F2) | **0.85104** | p=0.032, significant |
-| `mamba_recon_learned_mint_hier_film` (F3) | 0.85105 | p=0.032, significant (≈ F2, p=0.32 vs F2) |
-| `mamba_recon_learned_mint` (F1, level-tied W) | 0.90945 | p=0.23, not significant |
-| `mamba_recon_learned_mint_node` (F1b, per-node W) | 0.90945 | ≈ F1 (budget-limited, see Phase 1) |
-| `mamba_recon_projection_ols` (prior best) | 0.90099 | — |
+| Model | WRMSSE (seed 42) | Multi-seed (mean ± std) | Note |
+|---|---:|---:|---|
+| **Classical / gradient-boosted baselines** | | | |
+| LightGBM (global, 48 feat.) | **0.495** | — | best overall, all periods |
+| Clustered LSTM (7×, raw) | 0.760 | — | |
+| ETS + MinTrace | 2.589 | — | category-level anomaly |
+| **Neural sequence baseline (N-BEATS-I)** | | | |
+| N-BEATS-I (15 steps) | 1.602 | — | |
+| N-BEATS-I (1000 steps) | 1.674 | — | worse w/ more training |
+| **Raw-sales SSM (no reconciliation)** | | | |
+| S4D-Real | 1.367 | — | |
+| Mamba (`mamba_global`) | 1.282 | 1.279 ± 0.007 | most seed-stable variant tested |
+| **Feature-augmented SSM (22 safe features, no reconciliation)** | | | |
+| S4D-Real + feat | 1.345 | — | |
+| Mamba + feat (`mamba_feat`) | 1.190 | 1.155 ± 0.041 | |
+| **Mamba + Stage-2 reconciliation, raw input (ablation)** | | | |
+| `diff_mint_log` (original method) | 1.335 | 1.338 ± 0.013 | not sig. vs. unreconciled |
+| `levelwise_wls` | 1.164 | 1.109 ± 0.047 | harmful weighting |
+| `erm` (learned matrix G) | 1.119 | 1.128 ± 0.037 | free-form underperforms closed-form |
+| `sharq_inspired` | 0.972 | 1.066 ± 0.085 † | seed-unstable |
+| `wrmsse` | 0.904 | 0.907 ± 0.038 | |
+| `levelwise` | 0.904 | 0.900 ± 0.036 | |
+| `projection_ols` | 0.901 | 0.898 ± 0.037 | best prior closed-form method |
+| **Mamba + Stage-2 reconciliation, feature input (ablation)** | | | |
+| `feat_sharq_inspired` | 1.198 | 1.147 ± 0.062 † | seed-unstable |
+| `feat_wrmsse` | 1.113 | 1.100 ± 0.080 † | seed-unstable |
+| `feat_levelwise` | 1.087 | 1.091 ± 0.071 † | seed-unstable; feat+recon sub-additive |
+| **HR-Mamba (this reporting period, seed 42 only, smoke-scale budget)** | | | |
+| F1 `learned_mint` (level-tied W) | 0.909 | — | ≈ `projection_ols`, p=0.23 not sig. |
+| F1b `learned_mint_node` (per-node W) | 0.909 | — | ≈ F1 (budget-limited) |
+| F3 `learned_mint_hier_film` | 0.851 | — | ≈ F2, p=0.32 not sig. |
+| F2 `learned_mint_treescan` | **0.851** | — | **new overall best (Mamba family)**, p=0.032 vs. `projection_ols` |
 
 All 15 variants tried this session are accumulated in
 `artifacts/seed_42/mamba_ablation_results.{csv,md}` /
