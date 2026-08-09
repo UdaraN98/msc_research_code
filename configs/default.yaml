@@ -82,6 +82,8 @@ models:
     epochs:         30
     batch_size:     256
     learning_rate:  0.001
+    scan_mode:      "sequential"  # "sequential" | "parallel" | "chunked" — see README Phase 0
+    scan_chunk:     256           # chunk length along L when scan_mode="chunked"
 
   mamba_recon:
     enabled: true
@@ -97,8 +99,36 @@ models:
     pre_epochs:     30    # stage-1 MSE epochs
     recon_epochs:   10    # stage-2 reconciliation epochs
     recon_alpha:    0.5   # weight of reconciliation loss (not used in current impl)
+    recon_method:   "diff_mint_log"   # see SUPPORTED_METHODS; composite_tweedie = Exp B
+    recon_lambda:   1.0               # weight on the recon term in composite_tweedie
+    calibrate_lambda: false           # log ‖∇tweedie‖/‖∇recon‖ before first epoch
     batch_size:     256
     learning_rate:  0.001
+    scan_mode:      "sequential"
+    scan_chunk:     256
+
+# ── Training runtime (Phase 0 — MPS integration) ──────────────────────────────
+# Both default false: existing runs are numerically unaffected until opted in.
+train:
+  autocast: false   # mixed-precision forward (fp16 on cuda/mps, bf16 on cpu)
+  compile:  false   # wrap the network with torch.compile (inductor → aot_eager → eager)
+
+# ── Loss configuration ────────────────────────────────────────────────────────
+# Controls Stage-1 (and Stage-2 bottom term) objective.
+# Changing loss.type to 'tweedie' does NOT affect any baseline/existing result;
+# all prior experiments used the default 'mse'.
+loss:
+  type:      "mse"        # "mse" | "tweedie"
+  tweedie_p: 1.3      # Tweedie power p ∈ (1, 2); only used when type=tweedie
+
+# ── Static identity conditioning ─────────────────────────────────────────────
+# Three independently-toggleable conditioning paths.  All false by default so
+# every existing experiment remains bit-identical without config changes.
+conditioning:
+  per_series_affine: false   # per-item learned scale+bias on head output z
+  embedding_bias:    false   # item/dept/cat embeddings added to input projection
+  film_selectivity:  false   # FiLM injection into Δ/B/C inside SelectiveSSM
+  emb_dim:           16      # embedding dimension (shared across all three)
 
 evaluation:
   test_days: 28

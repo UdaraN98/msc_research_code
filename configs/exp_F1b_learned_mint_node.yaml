@@ -1,0 +1,25 @@
+# Experiment F1b — learned-weight MinTrace, per-node (free) weighting.
+# Same as F1 but mint_w_tying="node" (n_all params instead of n_levels).
+# Tests the ERM lesson directly: does per-node weighting overfit relative
+# to F1's per-level tying, the way mamba_recon_erm's free G-matrix
+# underperformed mamba_recon_projection_ols?
+#
+# Run: uv run python scripts/run_mamba_ablation.py --config configs/exp_F1b_learned_mint_node.yaml
+_base: "configs/default.yaml"
+
+models:
+  mamba_recon:
+    enabled:        true
+    recon_method:    "learned_mint"
+    variant_suffix:  "node"   # disambiguates from F1's "mamba_recon_learned_mint" cache entry
+    mint_w_tying:    "node"
+    mint_solver:     null
+    cg_iters:        15
+    pre_epochs:      30
+    recon_epochs:    10
+    scan_mode:       "sequential"  # see exp_F1 comment — avoids Stage-2 OOM under parallel
+
+conditioning:
+  per_series_affine: false
+  embedding_bias:    false
+  film_selectivity:  false

@@ -1,0 +1,17 @@
+# Experiment D2 — embedding bias conditioning only
+# item/dept/cat embeddings added to input projection; zero-init proj → identity at start.
+_base: "configs/default.yaml"
+
+loss:
+  type:      "tweedie"
+  tweedie_p: 1.3      # update to best p from Exp A
+
+models:
+  mamba_recon:
+    enabled: false
+
+conditioning:
+  per_series_affine: false
+  embedding_bias:    true
+  film_selectivity:  false
+  emb_dim:           16

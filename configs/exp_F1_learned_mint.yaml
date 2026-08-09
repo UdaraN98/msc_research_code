@@ -1,0 +1,29 @@
+# Experiment F1 — learned-weight MinTrace projection head
+# Stage-1 identical to the current best pipeline (mamba_global, MSE).
+# Stage-2: recon_method="learned_mint" — coherence-guaranteed projection
+# (structure fixed, per-level weight W learned). softplus(w)=1 at init
+# reproduces mamba_recon_projection_ols exactly; the only question this
+# experiment answers is whether learning W beyond that beats OLS.
+#
+# Run: uv run python scripts/run_mamba_ablation.py --config configs/exp_F1_learned_mint.yaml
+_base: "configs/default.yaml"
+
+models:
+  mamba_recon:
+    enabled:        true
+    recon_method:    "learned_mint"
+    mint_w_tying:    "level"   # F1: regularized (n_levels params). F1b uses "node".
+    mint_solver:     null      # null -> cholesky on cuda, cg on mps/cpu (auto)
+    cg_iters:        15
+    pre_epochs:      30
+    recon_epochs:    10
+    # Explicit (matches the current default.yaml default too, kept here so
+    # this config is self-contained): scan_mode="parallel" OOMs at the
+    # n_bottom=3049, gradient-tracked Stage-2 batch — see README Phase 0.
+    # Pure compute-method choice; identical numerics to parallel/chunked.
+    scan_mode:       "sequential"
+
+conditioning:
+  per_series_affine: false
+  embedding_bias:    false
+  film_selectivity:  false

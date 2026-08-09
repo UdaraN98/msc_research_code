@@ -1,0 +1,15 @@
+# Experiment A — Tweedie head, p=1.2
+_base: "configs/default.yaml"
+
+loss:
+  type:      "tweedie"
+  tweedie_p: 1.2
+
+models:
+  mamba_recon:
+    enabled: false
+
+conditioning:
+  per_series_affine: false
+  embedding_bias:    false
+  film_selectivity:  false

@@ -19,6 +19,8 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader, TensorDataset
 from abc import abstractmethod
 from .base import BaseModel
+from ..losses import tweedie_nll
+from ..device import setup_device, autocast_ctx, try_compile
 
 logger = logging.getLogger(__name__)
 
@@ -99,12 +101,35 @@ class SSMGlobalBase(BaseModel):
         self.feat_std_     = {}  # {col: float} global z-score stats
         self.feat_history_ = None  # combined train+val incl. feature cols
 
-        if torch.backends.mps.is_available():
-            self.device = torch.device('mps')
-        elif torch.cuda.is_available():
-            self.device = torch.device('cuda')
-        else:
-            self.device = torch.device('cpu')
+        # ── Loss configuration (default: MSE for backward compatibility) ───────
+        loss_cfg = config.get('loss', {})
+        self.loss_type  = loss_cfg.get('type', 'mse')
+        self.tweedie_p  = float(loss_cfg.get('tweedie_p', 1.3))
+
+        # ── Conditioning (all disabled by default) ────────────────────────────
+        cond_cfg = config.get('conditioning', {})
+        self.cond_per_series = bool(cond_cfg.get('per_series_affine', False))
+        self.cond_embedding  = bool(cond_cfg.get('embedding_bias',    False))
+        self.cond_film       = bool(cond_cfg.get('film_selectivity',  False))
+        self.cond_hier_film  = bool(cond_cfg.get('hier_film',         False))
+        self.cond_emb_dim    = int(cond_cfg.get('emb_dim', 16))
+        self.conditioning_enabled = (
+            self.cond_per_series or self.cond_embedding or self.cond_film
+        )
+        # Built during fit() when conditioning_enabled
+        self.series_id_to_idx:   dict = {}
+        self.item_to_idx:        dict = {}
+        self.dept_to_idx:        dict = {}
+        self.cat_to_idx:         dict = {}
+        self.store_to_idx:       dict = {}
+        self.state_to_idx:       dict = {}
+        self.series_to_cat_idxs: dict = {}  # series_pos → (item_idx, dept_idx, cat_idx, store_idx, state_idx)
+
+        # ── Device / mixed-precision / compile (Phase 0 MPS integration) ──────
+        train_cfg = config.get('train', {})
+        self.autocast_enabled = bool(train_cfg.get('autocast', False))
+        self.compile_enabled  = bool(train_cfg.get('compile', False))
+        self.device = setup_device()
         logger.info(f"{self.__class__.__name__} using device: {self.device}")
 
     # ── abstract ──────────────────────────────────────────────────────────────
@@ -163,18 +188,26 @@ class SSMGlobalBase(BaseModel):
 
     def _build_train_tensors(
         self, combined: pd.DataFrame
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Build (X, Y) tensors from a combined train+val DataFrame."""
+    ) -> tuple:
+        """Build (X, Y [, series_idx]) tensors from a combined train+val DataFrame.
+
+        Returns a 3-tuple when conditioning_enabled, else a 2-tuple.
+        series_idx is a LongTensor of shape (N,) mapping each window to its series.
+        """
         all_x, all_y = [], []
+        all_idx: list[int] = []  # populated only when conditioning_enabled
         for uid, grp in combined.groupby('id'):
             grp_s = grp.sort_values('date')
             vals  = grp_s['sales'].values.astype(np.float32)
             scale = self.scales_[uid]
+            sidx  = self.series_id_to_idx.get(uid, 0)
 
             if self.input_mode == 'raw':
                 xs, ys = self._make_sequences(vals / scale, self.horizon)
                 all_x.extend(xs)
                 all_y.extend(ys)
+                if self.conditioning_enabled:
+                    all_idx.extend([sidx] * len(xs))
                 continue
 
             feat_mat = self._build_feat_matrix(grp_s, scale)
@@ -183,6 +216,8 @@ class SSMGlobalBase(BaseModel):
                 if y_raw.sum() > 0:
                     all_x.append(feat_mat[i: i + SEQ_LEN])
                     all_y.append(y_raw / scale)
+                    if self.conditioning_enabled:
+                        all_idx.append(sidx)
 
         if not all_x:
             raise RuntimeError("No training windows — check data columns / split.")
@@ -197,6 +232,8 @@ class SSMGlobalBase(BaseModel):
             f"  {len(X):,} windows from {combined['id'].nunique()} series "
             f"[input_dim={self.input_dim}, mode={self.input_mode}]"
         )
+        if self.conditioning_enabled:
+            return X, Y, torch.tensor(all_idx, dtype=torch.long)
         return X, Y
 
     # ── fit ───────────────────────────────────────────────────────────────────
@@ -246,24 +283,93 @@ class SSMGlobalBase(BaseModel):
                 f"input_dim={self.input_dim}"
             )
 
-        X, Y = self._build_train_tensors(combined)
-        self._train_loop(X, Y)
+        # Build series conditioning maps (no-op when conditioning_enabled=False)
+        if self.conditioning_enabled:
+            from .conditioning import build_conditioning_maps
+            series_ids = list(combined['id'].unique())
+            self.series_id_to_idx = {sid: i for i, sid in enumerate(series_ids)}
+            maps = build_conditioning_maps(series_ids)
+            self.item_to_idx        = maps['item_to_idx']
+            self.dept_to_idx        = maps['dept_to_idx']
+            self.cat_to_idx         = maps['cat_to_idx']
+            self.store_to_idx       = maps['store_to_idx']
+            self.state_to_idx       = maps['state_to_idx']
+            self.series_to_cat_idxs = maps['series_to_cat_idxs']
 
-    def _train_loop(self, X: torch.Tensor, Y: torch.Tensor,
-                    extra_epochs: int = 0, extra_loss_fn=None):
+        result = self._build_train_tensors(combined)
+        if self.conditioning_enabled:
+            X, Y, sidx = result
+            self._train_loop(X, Y, series_idx=sidx)
+        else:
+            X, Y = result
+            self._train_loop(X, Y)
+
+    def _stage1_loss(self, pred: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+        """MSE (default) or Tweedie NLL depending on self.loss_type."""
+        if self.loss_type == 'tweedie':
+            return tweedie_nll(pred, y, p=self.tweedie_p)
+        return F.mse_loss(pred, y)
+
+    def warm_start_from_mse_checkpoint(
+        self, checkpoint_path: str, calib_X: torch.Tensor
+    ) -> None:
+        """
+        Load an MSE-trained checkpoint and calibrate the head bias for Tweedie.
+
+        The MSE model's head outputs z_mse ≈ μ_norm (nonneg linear values).
+        Tweedie expects z_tw = log(μ_norm).  A first-order correction adds
+        mean(log(z_mse.clamp(1e-5)) - z_mse) to the head bias, so that on the
+        calibration batch exp(head_new(x)) ≈ head_old(x).
+
+        Call this method BEFORE fit() when loss_type='tweedie' and a prior MSE
+        checkpoint exists.  fit() will then continue from the corrected head.
+        """
+        state = torch.load(checkpoint_path, map_location=self.device, weights_only=False)
+        if self.net is None:
+            self.net = self._build_network().to(self.device)
+        self.net.load_state_dict(state['state_dict'])
+        self.scales_ = state.get('scales_', self.scales_)
+        self.net.eval()
+        with torch.no_grad():
+            z_mse = self.net(calib_X.to(self.device))
+            correction = (torch.log(z_mse.clamp(min=1e-5)) - z_mse).mean().item()
+        self.net.head.bias.data += correction
+        logger.info(
+            f'Warm-start: loaded {checkpoint_path}; '
+            f'head bias corrected by {correction:+.4f} for Tweedie'
+        )
+
+    def _train_loop(
+        self,
+        X: torch.Tensor,
+        Y: torch.Tensor,
+        extra_epochs: int = 0,
+        extra_loss_fn=None,
+        series_idx: torch.Tensor | None = None,
+    ):
         """
         Core training loop.  Called from fit() and (optionally) a reconciliation
         fine-tuning stage via extra_epochs / extra_loss_fn.
+
+        series_idx : (N,) LongTensor mapping each window to its series, required
+                     when any conditioning is enabled.  None → conditioning skipped.
         """
         generator = torch.Generator()
         generator.manual_seed(torch.initial_seed() % 2**32)
+
+        if series_idx is not None:
+            dataset = TensorDataset(X, Y, series_idx)
+        else:
+            dataset = TensorDataset(X, Y)
+
         loader = DataLoader(
-            TensorDataset(X, Y), batch_size=self.batch_size,
+            dataset, batch_size=self.batch_size,
             shuffle=True, drop_last=False, generator=generator,
         )
 
         if self.net is None:
             self.net = self._build_network().to(self.device)
+            self.net = try_compile(self.net, enabled=self.compile_enabled)
 
         opt = torch.optim.AdamW(self.net.parameters(), lr=self.lr, weight_decay=1e-4)
         total_epochs = self.epochs + extra_epochs
@@ -272,11 +378,24 @@ class SSMGlobalBase(BaseModel):
         self.net.train()
         for epoch in range(total_epochs):
             epoch_loss = 0.0
-            for bx, by in loader:
-                bx, by = bx.to(self.device), by.to(self.device)
-                opt.zero_grad()
-                pred = self.net(bx)
-                loss = F.mse_loss(pred, by)
+            for batch in loader:
+                if series_idx is not None:
+                    bx, by, bidx = batch
+                    bx   = bx.to(self.device)
+                    by   = by.to(self.device)
+                    bidx = bidx.to(self.device)
+                    opt.zero_grad()
+                    with autocast_ctx(self.device, enabled=self.autocast_enabled):
+                        pred = self.net(bx, series_idx=bidx)
+                        loss = self._stage1_loss(pred, by)
+                else:
+                    bx, by = batch
+                    bx = bx.to(self.device)
+                    by = by.to(self.device)
+                    opt.zero_grad()
+                    with autocast_ctx(self.device, enabled=self.autocast_enabled):
+                        pred = self.net(bx)
+                        loss = self._stage1_loss(pred, by)
                 if extra_loss_fn is not None and epoch >= self.epochs:
                     loss = loss + extra_loss_fn()
                 loss.backward()
@@ -285,7 +404,8 @@ class SSMGlobalBase(BaseModel):
                 epoch_loss += loss.item()
             scheduler.step()
             logger.info(
-                f"  Epoch {epoch+1}/{total_epochs} | loss={epoch_loss/len(loader):.5f}"
+                f"  Epoch {epoch+1}/{total_epochs} "
+                f"| loss={epoch_loss/len(loader):.5f} [{self.loss_type}]"
             )
 
         logger.info(f"{self.__class__.__name__} training complete.")
@@ -347,9 +467,18 @@ class SSMGlobalBase(BaseModel):
             xt = torch.tensor(ctx).to(self.device)
 
             with torch.no_grad():
-                pred_scaled = self.net(xt).cpu().numpy().flatten()
+                if self.conditioning_enabled and uid in self.series_id_to_idx:
+                    sidx_t = torch.tensor(
+                        [self.series_id_to_idx[uid]], dtype=torch.long, device=self.device
+                    )
+                    pred_scaled = self.net(xt, series_idx=sidx_t).cpu().numpy().flatten()
+                else:
+                    pred_scaled = self.net(xt).cpu().numpy().flatten()
 
-            forecast = np.clip(pred_scaled * scale, 0.0, None)
+            if self.loss_type == 'tweedie':
+                forecast = np.exp(np.clip(pred_scaled, -30.0, 15.0)) * scale
+            else:
+                forecast = np.clip(pred_scaled * scale, 0.0, None)
             dates = sorted(test_df[test_df['id'] == uid]['date'].unique())
             for i, d in enumerate(dates[:self.horizon]):
                 f = float(forecast[i]) if i < len(forecast) else 0.0

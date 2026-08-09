@@ -19,8 +19,8 @@ Extends MambaGlobalModel with a two-stage training procedure:
 
 recon_method selects one of SUPPORTED_METHODS from reconciliation_losses
 (diff_mint_log, wrmsse, levelwise, projection_ols, erm, levelwise_wls,
-sharq_inspired). Methods in _LEVEL_STATS_METHODS additionally require
-hierarchy_levels (passed to fit()) to compute per-level statistics.
+sharq_inspired, learned_mint). Methods in _LEVEL_STATS_METHODS additionally
+require hierarchy_levels (passed to fit()) to compute per-level statistics.
 
 References
 ----------
@@ -38,10 +38,14 @@ import torch.nn as nn
 from .mamba_global import MambaGlobalModel
 from .ssm_base import SEQ_LEN
 from .reconciliation_losses import SUPPORTED_METHODS, build_reconciliation_loss, compute_level_stats
+from ..losses import tweedie_nll
 
 logger = logging.getLogger(__name__)
 
-_LEVEL_STATS_METHODS = frozenset({'levelwise_wls', 'levelwise', 'sharq_inspired', 'wrmsse'})
+_LEVEL_STATS_METHODS = frozenset({'levelwise_wls', 'levelwise', 'sharq_inspired', 'wrmsse',
+                                   'composite_tweedie', 'learned_mint'})
+# composite_tweedie is handled entirely in _reconciliation_finetune; not in the loss factory
+_ALL_METHODS = SUPPORTED_METHODS | {'composite_tweedie'}
 
 
 class MambaDiffReconModel(MambaGlobalModel):
@@ -64,16 +68,46 @@ class MambaDiffReconModel(MambaGlobalModel):
         cfg_mamba = config.get('models', {}).get('mamba_global', {})
         cfg = dict(cfg_mamba)
         cfg.setdefault('epochs', cfg_recon.get('pre_epochs', 30))
-        super().__init__({'models': {'mamba_global': cfg}})
+        # scan_mode/scan_chunk affect only *how* the (numerically equivalent)
+        # recurrence is computed, not learned weights, so mamba_recon may
+        # override them independently of mamba_global (e.g. to avoid the
+        # full n_bottom-batch, gradient-tracked Stage-2 forward pass OOMing
+        # under scan_mode="parallel" — see README Phase 0 MPS findings).
+        if 'scan_mode' in cfg_recon:
+            cfg['scan_mode'] = cfg_recon['scan_mode']
+        if 'scan_chunk' in cfg_recon:
+            cfg['scan_chunk'] = cfg_recon['scan_chunk']
+        # SSMGlobalBase.__init__ reads loss/conditioning/train from the
+        # TOP LEVEL of config, not from models.mamba_global — forward them
+        # through, or e.g. conditioning.hier_film (Exp F3) silently never
+        # reaches a MambaDiffReconModel/MambaTreeScanModel instance despite
+        # being set correctly in the merged experiment config.
+        super().__init__({
+            'models': {'mamba_global': cfg},
+            'loss': config.get('loss', {}),
+            'conditioning': config.get('conditioning', {}),
+            'train': config.get('train', {}),
+        })
 
         self.pre_epochs = int(cfg_recon.get('pre_epochs', self.epochs))
         self.recon_epochs = int(cfg_recon.get('recon_epochs', 10))
         self.recon_alpha = float(cfg_recon.get('recon_alpha', 0.5))
 
         recon_method = cfg_recon.get('recon_method', 'diff_mint_log')
-        if recon_method not in SUPPORTED_METHODS:
-            raise ValueError(f"Unsupported recon_method={recon_method}. Choose from: {sorted(SUPPORTED_METHODS)}")
-        self.recon_method = recon_method
+        if recon_method not in _ALL_METHODS:
+            raise ValueError(
+                f"Unsupported recon_method={recon_method}. "
+                f"Choose from: {sorted(_ALL_METHODS)}"
+            )
+        self.recon_method   = recon_method
+        self.recon_lambda   = float(cfg_recon.get('recon_lambda',  1.0))
+        self.calibrate_lambda = bool(cfg_recon.get('calibrate_lambda', False))
+
+        # learned_mint (Exp F1) — solver defaults to None here so the factory
+        # can pick cholesky/cg based on self.device (set by SSMGlobalBase.__init__).
+        self.mint_w_tying = cfg_recon.get('mint_w_tying', 'level')
+        self.mint_solver  = cfg_recon.get('mint_solver', None)
+        self.cg_iters     = int(cfg_recon.get('cg_iters', 15))
 
     def fit(self, train_df, val_df=None, S_matrix=None, series_order=None, hierarchy_levels=None, **kwargs):
         """
@@ -163,6 +197,14 @@ class MambaDiffReconModel(MambaGlobalModel):
 
         return compute_level_stats(train_A, hierarchy_levels, all_ids, device=str(self.device))
 
+    @staticmethod
+    def _grad_norm(loss_term: torch.Tensor, params: list) -> float:
+        """Compute L2 norm of gradients of loss_term w.r.t. params (graph retained)."""
+        gs = torch.autograd.grad(
+            loss_term, params, retain_graph=True, allow_unused=True
+        )
+        return float(sum(g.norm().item() ** 2 for g in gs if g is not None) ** 0.5)
+
     def _reconciliation_finetune(self, train_df, val_df, S_matrix, series_order, hierarchy_levels):
         bottom_ids = series_order['bottom']
         n_bottom = len(bottom_ids)
@@ -190,28 +232,107 @@ class MambaDiffReconModel(MambaGlobalModel):
         true_bottom_orig = torch.tensor(true_arr, device=self.device)
 
         if self.recon_method in _LEVEL_STATS_METHODS and hierarchy_levels is None:
-            raise ValueError(f'recon_method={self.recon_method} requires hierarchy_levels. Pass hierarchy_levels to fit().')
+            raise ValueError(
+                f'recon_method={self.recon_method} requires hierarchy_levels. '
+                'Pass hierarchy_levels to fit().'
+            )
 
         level_idx_arrays, level_stats_dict = None, None
         if self.recon_method in _LEVEL_STATS_METHODS:
-            level_idx_arrays, level_stats_dict = self._compute_level_stats(train_df, S_matrix, series_order, hierarchy_levels)
+            level_idx_arrays, level_stats_dict = self._compute_level_stats(
+                train_df, S_matrix, series_order, hierarchy_levels
+            )
 
-        loss_fn = build_reconciliation_loss(self.recon_method, S_tensor, level_idx_arrays, level_stats_dict).to(self.device)
+        is_composite = self.recon_method == 'composite_tweedie'
+
+        if not is_composite:
+            loss_fn = build_reconciliation_loss(
+                self.recon_method, S_tensor, level_idx_arrays, level_stats_dict,
+                mint_w_tying=self.mint_w_tying, mint_solver=self.mint_solver,
+                cg_iters=self.cg_iters,
+            ).to(self.device)
+        else:
+            loss_fn = None  # handled inline below
+            denom_sq = level_stats_dict['denominators_sq']  # (n_all,)
 
         params = list(self.net.parameters())
         if self.recon_method == 'erm':
             params = params + loss_fn.erm_params()
+        elif self.recon_method == 'learned_mint':
+            params = params + list(loss_fn.projection.parameters())
         opt = torch.optim.AdamW(params, lr=self.lr * 0.1, weight_decay=0.0001)
 
+        # ── λ calibration pass (composite_tweedie only) ──────────────────────
+        if is_composite and self.calibrate_lambda:
+            self.net.train()
+            pred_n_c = self.net(X_ctx)
+            true_norm_c = true_bottom_orig / scales_t.unsqueeze(-1).clamp(min=1e-8)
+            tw_c = tweedie_nll(pred_n_c, true_norm_c, p=self.tweedie_p)
+            mu_c = torch.exp(pred_n_c.clamp(-30, 15)) * scales_t.unsqueeze(-1)
+            mu_agg_c   = S_tensor @ mu_c
+            true_agg_c = S_tensor @ true_bottom_orig
+            rc_c = pred_n_c.new_zeros(())
+            for l_idxs in level_idx_arrays:
+                if l_idxs.numel() == 0:
+                    continue
+                l_idx = l_idxs.to(self.device)
+                d2 = denom_sq[l_idx].unsqueeze(1)
+                rc_c = rc_c + ((mu_agg_c[l_idx] - true_agg_c[l_idx]) ** 2 / d2).mean()
+            rc_c = rc_c / max(len(level_idx_arrays), 1)
+            g_tw = self._grad_norm(tw_c, params)
+            g_rc = self._grad_norm(rc_c, params)
+            suggested = g_tw / max(g_rc, 1e-10)
+            logger.info(
+                f'  λ calibration: ‖∇tweedie‖={g_tw:.4f}  '
+                f'‖∇recon‖={g_rc:.4f}  →  suggested λ = {suggested:.4f}'
+            )
+            opt.zero_grad()  # clear calibration grads
+
+        # ── Main recon fine-tuning loop ───────────────────────────────────────
         self.net.train()
         for epoch in range(self.recon_epochs):
             opt.zero_grad()
             pred_n = self.net(X_ctx)
-            pred_orig = pred_n * scales_t.unsqueeze(-1)
-            loss = loss_fn(pred_orig, true_bottom_orig)
+
+            if is_composite:
+                # Tweedie bottom-level term (normalized scale)
+                true_norm = true_bottom_orig / scales_t.unsqueeze(-1).clamp(min=1e-8)
+                tweedie_t = tweedie_nll(pred_n, true_norm, p=self.tweedie_p)
+
+                # Level-MSE recon term (original scale, weighted by 1/d²_i)
+                mu_orig  = torch.exp(pred_n.clamp(-30, 15)) * scales_t.unsqueeze(-1)
+                mu_agg   = S_tensor @ mu_orig           # (n_all, H)
+                true_agg = S_tensor @ true_bottom_orig  # (n_all, H)
+                recon_t  = pred_n.new_zeros(())
+                for l_idxs in level_idx_arrays:
+                    if l_idxs.numel() == 0:
+                        continue
+                    l_idx = l_idxs.to(self.device)
+                    d2    = denom_sq[l_idx].unsqueeze(1)
+                    recon_t = recon_t + ((mu_agg[l_idx] - true_agg[l_idx]) ** 2 / d2).mean()
+                recon_t = recon_t / max(len(level_idx_arrays), 1)
+
+                loss = tweedie_t + self.recon_lambda * recon_t
+                logger.info(
+                    f'  Recon epoch {epoch + 1}/{self.recon_epochs} '
+                    f'| tweedie={tweedie_t.item():.5f} '
+                    f'| recon={recon_t.item():.5f} '
+                    f'| total={loss.item():.5f}'
+                )
+            else:
+                # Standard recon methods: rescale pred to original scale first
+                if self.loss_type == 'tweedie':
+                    pred_orig = torch.exp(pred_n.clamp(-30, 15)) * scales_t.unsqueeze(-1)
+                else:
+                    pred_orig = pred_n * scales_t.unsqueeze(-1)
+                loss = loss_fn(pred_orig, true_bottom_orig)
+                logger.info(
+                    f'  Recon epoch {epoch + 1}/{self.recon_epochs} '
+                    f'| method={self.recon_method} | loss={loss.item():.5f}'
+                )
+
             loss.backward()
             nn.utils.clip_grad_norm_(params, max_norm=1.0)
             opt.step()
-            logger.info(f'  Recon epoch {epoch + 1}/{self.recon_epochs} | method={self.recon_method} | loss={loss.item():.5f}')
 
         logger.info('Reconciliation fine-tuning complete.')

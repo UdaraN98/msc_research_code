@@ -1,0 +1,17 @@
+# Experiment D3 — FiLM selectivity conditioning only
+# Static s injected into Delta/B/C inside SelectiveSSM; zero-init W_s → identity at start.
+_base: "configs/default.yaml"
+
+loss:
+  type:      "tweedie"
+  tweedie_p: 1.3      # update to best p from Exp A
+
+models:
+  mamba_recon:
+    enabled: false
+
+conditioning:
+  per_series_affine: false
+  embedding_bias:    false
+  film_selectivity:  true
+  emb_dim:           16

@@ -1,0 +1,47 @@
+# Experiment F3 — hierarchy-conditioned selective dynamics, on top of F2.
+# = exp_F2_treescan.yaml + conditioning.hier_film: true.
+#
+# hier_film is deliberately independent of film_selectivity: enabling it
+# alone gives SelectiveSSM's blocks s_dim > 0 (FiLM-capable architecture)
+# WITHOUT also turning on conditioning_enabled's bottom-level item/dept/cat
+# SeriesEmbedding path — that path would otherwise inject an untrained,
+# wrong-purpose s at predict() time (item/dept/cat-derived) into FiLM
+# weights that Stage T only ever trained against a level-derived s. See
+# MambaNet.__init__'s s_dim/use_film comments in mamba_global.py.
+#
+# Question this answers: on top of F1 (learned output projection) + F2
+# (cross-level state exchange), does also letting Delta/B/C be modulated by
+# *which hierarchy level* a series sits at (Stage T's tree-mode forward
+# only — see conditioning.py's LevelEmbedding docstring) add anything
+# further? Interpretation to watch for: selectivity learning level-dependent
+# timescales (smooth top levels <-> small effective Delta; intermittent
+# bottom-level demand <-> fast switching).
+#
+# Run: uv run python scripts/run_mamba_ablation.py --config configs/exp_F3_full.yaml
+_base: "configs/default.yaml"
+
+models:
+  mamba_recon:
+    enabled:        true
+    recon_method:    "learned_mint"
+    variant_suffix:  "hier_film"   # -> mamba_recon_learned_mint_hier_film
+    mint_w_tying:    "level"
+    mint_solver:     null
+    cg_iters:        15
+    pre_epochs:      30
+    recon_epochs:    10
+    scan_mode:       "sequential"  # avoids the Stage-2 OOM — see README Phase 0
+
+    treescan:
+      enabled:          true
+      every_k_layers:   1
+      rounds:           1
+      n_windows:        3     # smoke-scale — see exp_F2_treescan.yaml note
+      epochs:           3
+
+conditioning:
+  per_series_affine: false
+  embedding_bias:    false
+  film_selectivity:  false   # intentionally off — see note above
+  hier_film:         true    # LevelEmbedding + FiLM s_dim, wired in during Stage T only
+  emb_dim:           16

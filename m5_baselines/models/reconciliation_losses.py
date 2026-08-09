@@ -30,6 +30,8 @@ projection_ols   — MinT/OLS-style orthogonal projection
 erm              — learnable reconciliation matrix G (Empirical Risk Min.)
 levelwise_wls    — per-series MSE weighted by 1/d^2_i (WLS-style)
 sharq_inspired   — per-level MAE normalised by per-level variance
+learned_mint     — coherence-guaranteed MinT projection w/ learned per-level
+                   or per-node weighting (see learned_mint.py)
 """
 
 import numpy as np
@@ -39,7 +41,7 @@ import torch.nn.functional as F
 
 SUPPORTED_METHODS = frozenset({
     'wrmsse', 'erm', 'levelwise_wls', 'projection_ols',
-    'diff_mint_log', 'levelwise', 'sharq_inspired',
+    'diff_mint_log', 'levelwise', 'sharq_inspired', 'learned_mint',
 })
 
 
@@ -315,8 +317,16 @@ def compute_level_stats(train_A: np.ndarray, hierarchy_levels: dict, all_ids, de
     }
 
 
-def build_reconciliation_loss(method: str, S_t: torch.Tensor, level_idx_arrays, level_stats: dict):
-    """Factory: instantiate the reconciliation loss module for ``method``."""
+def build_reconciliation_loss(
+    method: str, S_t: torch.Tensor, level_idx_arrays, level_stats: dict, **extra,
+):
+    """
+    Factory: instantiate the reconciliation loss module for ``method``.
+
+    **extra is only consumed by 'learned_mint' (mint_w_tying, mint_solver,
+    cg_iters) — every other method ignores it, so existing call sites are
+    unaffected.
+    """
     if method not in SUPPORTED_METHODS:
         raise ValueError(f"Unknown recon_method={method}. Supported: {sorted(SUPPORTED_METHODS)}")
 
@@ -337,6 +347,15 @@ def build_reconciliation_loss(method: str, S_t: torch.Tensor, level_idx_arrays, 
         loss_fn = ERMReconciliationLoss(S_t)
     elif method == 'levelwise_wls':
         loss_fn = LevelWiseWLSLoss(S_t, _idx(level_idx_arrays), level_stats['wls_weights'])
+    elif method == 'learned_mint':
+        from .learned_mint import LearnedMinTLoss
+        solver = extra.get('mint_solver') or ('cholesky' if d.type == 'cuda' else 'cg')
+        loss_fn = LearnedMinTLoss(
+            S_t, _idx(level_idx_arrays), level_stats['denominators_sq'],
+            tying=extra.get('mint_w_tying', 'level'),
+            solver=solver,
+            cg_iters=extra.get('cg_iters', 15),
+        )
     else:  # sharq_inspired
         loss_fn = SHARQInspiredLoss(S_t, _idx(level_idx_arrays), level_stats['level_vars'])
 

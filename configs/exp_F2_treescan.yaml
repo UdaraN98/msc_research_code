@@ -1,0 +1,41 @@
+# Experiment F2 — TreeScan cross-level state exchange, on top of F1.
+# = exp_F1_learned_mint.yaml (Stage-2 output projection) + Stage-T TreeScan
+# cross-level fine-tuning of the shared backbone in between Stage 1 and
+# Stage 2 (see m5_baselines/models/mamba_treescan.py).
+#
+# Question this answers: does letting hidden representations themselves
+# exchange information across hierarchy levels (not just the Stage-2 output
+# projection) add anything on top of F1?
+#
+# Defaults below (n_windows=3, epochs=3) are conservative — sized for a
+# first correctness/smoke run, not a fully-tuned result. Scale up
+# treescan.n_windows / treescan.epochs (e.g. 15-20 / 10) for the real
+# Phase-4 comparison once the pipeline is confirmed working end to end.
+#
+# Run: uv run python scripts/run_mamba_ablation.py --config configs/exp_F2_treescan.yaml
+_base: "configs/default.yaml"
+
+models:
+  mamba_recon:
+    enabled:        true
+    recon_method:    "learned_mint"
+    variant_suffix:  "treescan"   # -> mamba_recon_learned_mint_treescan (distinct from F1/F1b)
+    mint_w_tying:    "level"
+    mint_solver:     null
+    cg_iters:        15
+    pre_epochs:      30
+    recon_epochs:    10
+    scan_mode:       "sequential"  # avoids the Stage-2 OOM — see README Phase 0
+
+    treescan:
+      enabled:          true
+      every_k_layers:   1     # apply TreeScanBlock after every temporal Mamba block
+      rounds:           1     # TreeScanBlock invocations per insertion point
+      n_windows:        3     # sampled time windows per Stage-T epoch (smoke-scale)
+      epochs:           3     # Stage-T epochs (smoke-scale)
+      # learning_rate omitted -> defaults to self.lr * 0.1 (same as Stage-2's rate)
+
+conditioning:
+  per_series_affine: false
+  embedding_bias:    false
+  film_selectivity:  false

@@ -31,6 +31,15 @@ Caching strategy
   If a weight file exists Stage-1 training is skipped.
   --force ignores all caches and retrains from scratch.
 
+Extra Stage-2 variants
+-----------------------
+  --config <yaml> deep-merges an experiment config onto configs/default.yaml.
+  If that config sets models.mamba_recon.recon_method to a value outside the
+  fixed RECON_METHODS sweep (e.g. "learned_mint", "composite_tweedie"), it is
+  run as one additional Stage-2 variant alongside the standard 7 — it does
+  NOT replace the baseline sweep. Requires mamba_global weights (cached or
+  trained fresh in this run) same as any other mamba_recon_* variant.
+
 Seeding
 -------
   --seed sets the global RNG seed (default 42) and selects the output
@@ -76,6 +85,7 @@ from m5_baselines.evaluation.significance import diebold_mariano_test
 from m5_baselines.models.mamba_global import MambaGlobalModel
 from m5_baselines.models.mamba_feat import MambaFeatModel
 from m5_baselines.models.mamba_recon import MambaDiffReconModel
+from m5_baselines.models.mamba_treescan import MambaTreeScanModel
 from m5_baselines.models.mamba_recon_feat import MambaReconFeatModel
 from m5_baselines.models.ssm_base import set_seed
 
@@ -95,6 +105,9 @@ METHOD_DESC = {
     'mamba_recon_erm': 'Stage 2 ERM learned matrix G',
     'mamba_recon_levelwise_wls': 'Stage 2 WLS by inverse naïve variance',
     'mamba_recon_sharq_inspired': 'Stage 2 per-level MAE (outlier-robust)',
+    'mamba_recon_learned_mint': 'Stage 2 learned-weight MinTrace projection (Exp F1, level-tied W)',
+    'mamba_recon_learned_mint_node': 'Stage 2 learned-weight MinTrace projection (Exp F1b, per-node W)',
+    'mamba_recon_composite_tweedie': 'Stage 2 Tweedie NLL + level-MSE composite (Exp B)',
     'mamba_recon_feat_wrmsse': 'Features + Stage 2 WRMSSE surrogate',
     'mamba_recon_feat_levelwise': 'Features + Stage 2 per-level MSE',
     'mamba_recon_feat_sharq_inspired': 'Features + Stage 2 per-level MAE',
@@ -127,18 +140,24 @@ def _save_weights(model, path: Path):
         'feature_cols': model.feature_cols,
         'feat_mean_': model.feat_mean_,
         'feat_std_': model.feat_std_,
+        'loss_type': getattr(model, 'loss_type', 'mse'),
+        'tweedie_p': getattr(model, 'tweedie_p', 1.3),
     }, path)
     log.info(f'  Weights → {path}')
 
 
 def _load_weights(model, path: Path, train_df: pd.DataFrame, val_df: pd.DataFrame):
     """Load cached weights; set feature attrs before building network."""
-    state = torch.load(path, map_location=model.device)
+    state = torch.load(path, map_location=model.device, weights_only=False)
 
     model.input_mode = state['input_mode']
     model.feature_cols = state['feature_cols']
     model.feat_mean_ = state['feat_mean_']
     model.feat_std_ = state['feat_std_']
+    if 'loss_type' in state:
+        model.loss_type = state['loss_type']
+    if 'tweedie_p' in state:
+        model.tweedie_p = state['tweedie_p']
 
     if model.net is None:
         model.net = model._build_network().to(model.device)
@@ -229,11 +248,35 @@ def _ensure_base_weights(model, wt_path: Path, fc_path: Path, train_fn, force: b
 #  Main
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _deep_merge(base: dict, override: dict) -> dict:
+    """Recursively merge override into base (override wins on conflicts)."""
+    result = dict(base)
+    for k, v in override.items():
+        if k == '_base':
+            continue  # meta-key, not a real config value
+        if isinstance(v, dict) and isinstance(result.get(k), dict):
+            result[k] = _deep_merge(result[k], v)
+        else:
+            result[k] = v
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     parser.add_argument('--force', action='store_true', help='Ignore all caches and retrain from scratch')
     parser.add_argument('--seed', type=int, default=42, help='Random seed (selects artifacts/seed_{seed}/)')
     parser.add_argument('--artifacts-dir', default='artifacts', help='Base artifacts directory (default: artifacts)')
+    parser.add_argument(
+        '--calibrate-lambda', action='store_true',
+        help='Enable lambda calibration pass before composite_tweedie Stage-2 fine-tuning '
+             '(logs ‖∇tweedie‖ / ‖∇recon‖ ratio and suggested λ).',
+    )
+    parser.add_argument(
+        '--config', default=None, metavar='YAML',
+        help='Optional experiment config to deep-merge on top of configs/default.yaml. '
+             'Only keys present in the experiment file are overridden; everything else '
+             'inherits the default. Example: configs/exp_A_p1.3.yaml',
+    )
     args = parser.parse_args()
 
     set_seed(args.seed)
@@ -244,6 +287,31 @@ def main():
 
     with open('configs/default.yaml') as f:
         config = yaml.safe_load(f)
+
+    extra_recon_methods = []
+    extra_variant_names = {}   # {method: variant_name} — lets two configs share a
+                                # recon_method but stay distinct cache entries (e.g.
+                                # F1 vs F1b both use "learned_mint" with different
+                                # mint_w_tying; variant_suffix disambiguates them).
+    if args.config:
+        with open(args.config) as f:
+            exp_cfg = yaml.safe_load(f)
+        config = _deep_merge(config, exp_cfg)
+        log.info(f'Experiment config applied: {args.config}')
+
+        # The Stage-2 loop below always iterates the fixed RECON_METHODS list
+        # and overwrites recon_method per iteration — a config-requested
+        # method outside that list (e.g. learned_mint, composite_tweedie)
+        # would otherwise never actually run despite being "applied" above.
+        # Add it as one extra sweep entry instead of replacing the baseline sweep.
+        mr_cfg = config.get('models', {}).get('mamba_recon', {})
+        requested = mr_cfg.get('recon_method')
+        if requested and requested not in RECON_METHODS:
+            extra_recon_methods = [requested]
+            suffix = mr_cfg.get('variant_suffix', '')
+            variant_name = f'mamba_recon_{requested}' + (f'_{suffix}' if suffix else '')
+            extra_variant_names[requested] = variant_name
+            log.info(f'  Extra Stage-2 variant requested via --config: {requested} -> {variant_name}')
 
     proc = Path(config['data']['processed_dir'])
     horizon = int(config['forecast']['horizon'])
@@ -315,9 +383,12 @@ def main():
             log.error('  mamba_global FAILED')
             traceback.print_exc()
 
+    def _variant_name(method: str) -> str:
+        return extra_variant_names.get(method, f'mamba_recon_{method}')
+
     recon_variants_missing = [
-        m for m in RECON_METHODS
-        if args.force or not (art / f'mamba_recon_{m}_forecasts.csv').exists()
+        m for m in RECON_METHODS + extra_recon_methods
+        if args.force or not (art / f'{_variant_name(m)}_forecasts.csv').exists()
     ]
 
     if mamba_global.net is None and recon_variants_missing:
@@ -399,8 +470,8 @@ def main():
     log.info('Phase 2: mamba_recon — 7 reconciliation methods')
     log.info('──────────────────────────────────────────────────────────────────────')
 
-    for method in RECON_METHODS:
-        variant_name = f'mamba_recon_{method}'
+    for method in RECON_METHODS + extra_recon_methods:
+        variant_name = _variant_name(method)
         fc_path = art / f'{variant_name}_forecasts.csv'
 
         if method == 'diff_mint_log':
@@ -427,9 +498,16 @@ def main():
             mr = dict(cfg_v.get('models', {}).get('mamba_recon', {}))
             mr['recon_method'] = method
             mr['pre_epochs'] = 0
+            if args.calibrate_lambda:
+                mr['calibrate_lambda'] = True
             cfg_v['models']['mamba_recon'] = mr
 
-            model_v = MambaDiffReconModel(cfg_v)
+            # Exp F2: models.mamba_recon.treescan.enabled=true runs the extra
+            # Stage-T cross-level fine-tune (see mamba_treescan.py) between
+            # Stage 1 and Stage 2, using the same recon_method for Stage 2.
+            use_treescan = bool(mr.get('treescan', {}).get('enabled', False))
+            model_cls = MambaTreeScanModel if use_treescan else MambaDiffReconModel
+            model_v = model_cls(cfg_v)
             _copy_model_state(mamba_global, model_v)
             model_v.fit(train_s, val_df=val_s, S_matrix=S_matrix, series_order=order, hierarchy_levels=hierarchy_levels)
 
@@ -490,6 +568,22 @@ def main():
         except Exception:
             log.error(f'  {variant_name} FAILED')
             traceback.print_exc()
+
+    # ── Phase 3b: pick up any other cached variants from prior --config runs ─
+    # (e.g. F1/F1b/F2/F3 each request only their own extra_recon_methods
+    # entry — without this, each run's results table/DM tests would show
+    # only the fixed 7 + its own variant, silently dropping every OTHER
+    # experiment's row instead of accumulating them.)
+    log.info('\n──────────────────────────────────────────────────────────────────────')
+    log.info('Phase 3b: other cached variants (from prior experiment runs)')
+    log.info('──────────────────────────────────────────────────────────────────────')
+    for fc_path in sorted(art.glob('mamba_recon_*_forecasts.csv')):
+        variant_name = fc_path.stem.removesuffix('_forecasts')
+        if variant_name in model_preds:
+            continue
+        log.info(f'  {variant_name}: forecast cache hit (other experiment run)')
+        model_preds[variant_name] = pd.read_csv(fc_path, parse_dates=['date'])
+        runtimes[variant_name] = None
 
     # ── Phase 4: WRMSSE evaluation ──────────────────────────────────────────
     log.info('\n──────────────────────────────────────────────────────────────────────')

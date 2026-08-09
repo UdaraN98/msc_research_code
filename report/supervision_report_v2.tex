@@ -1,0 +1,887 @@
+\documentclass[11pt,a4paper]{article}
+
+% ── Packages ──────────────────────────────────────────────────────────────────
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{longtable}
+\usepackage{multirow}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{setspace}
+\usepackage{parskip}
+\usepackage{microtype}
+\usepackage{enumitem}
+\usepackage{float}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue!60!black,
+    citecolor=blue!60!black,
+    urlcolor=blue!60!black,
+}
+
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  breaklines=true,
+  frame=single,
+  rulecolor=\color{gray!40},
+  backgroundcolor=\color{gray!5},
+}
+
+% ── Title ─────────────────────────────────────────────────────────────────────
+\title{%
+  \textbf{Benchmarking and Extending Structured State-Space Models for\\
+  Hierarchical Retail Demand Forecasting on the M5 Dataset}\\[0.4em]
+  {\large Supervision Progress Report ---\\
+  Baseline Benchmarking through Native Hierarchical Reconciliation (HR-Mamba)}
+}
+\author{Udara Nilupul\\[0.3em]
+  \small PGDip Research\\[0.1em]
+  \small \texttt{udara.unb98@gmail.com}
+}
+\date{August 2026}
+
+% ══════════════════════════════════════════════════════════════════════════════
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This report has two parts. Part~I summarises all work completed prior to the
+present reporting period: baseline benchmarking (four classical/ML forecasters),
+raw and feature-augmented Structured State-Space Model (SSM) benchmarking, a
+12-variant Stage-2 reconciliation ablation, and a multi-seed robustness check.
+Part~II reports the current work package, \textbf{HR-Mamba}: making the
+codebase fast on Apple Silicon and then making hierarchical reconciliation
+\emph{native} to the Mamba backbone rather than a post-hoc fine-tuning stage,
+via a learnable coherence-guaranteed projection head, cross-level state
+exchange inside the network, and hierarchy-conditioned selective dynamics.
+The headline result is that in-network cross-level state exchange
+(\emph{TreeScan}) reduces WRMSSE by 5.6\% relative to the best prior
+closed-form reconciliation method, and by 6.4\% relative to a learned
+output-projection head alone --- both differences statistically significant
+under a Diebold--Mariano test, achieved at a training budget an order of
+magnitude smaller than a fully-tuned run would use.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section*{Master Results Table --- All Models Trained}
+\addcontentsline{toc}{section}{Master Results Table --- All Models Trained}
+
+Every model trained across the full project to date, in one place. WRMSSE is
+CA\_1 subset, $h=28$, dollar-sales-weighted, lower is better. ``Multi-seed''
+gives mean~$\pm$~std over seeds $\{1,7,42\}$ where that check was run (same
+source data as Table~\ref{tab:multiseed}); ``$\dagger$'' flags relative
+std~$>5\%$ (unstable). Detailed per-level breakdowns and pairwise
+Diebold--Mariano significance for each group appear in the corresponding
+section below.
+
+\begingroup
+\footnotesize
+\begin{longtable}{@{}lrll@{}}
+  \caption{Master results table: every model trained, all reporting periods.}
+  \label{tab:master} \\
+  \toprule
+  Model & WRMSSE (seed 42) & Multi-seed (mean $\pm$ std) & Note \\
+  \midrule
+  \endfirsthead
+  \multicolumn{4}{l}{\textit{Table~\ref{tab:master} continued}} \\
+  \toprule
+  Model & WRMSSE (seed 42) & Multi-seed (mean $\pm$ std) & Note \\
+  \midrule
+  \endhead
+  \bottomrule
+  \endlastfoot
+
+  \multicolumn{4}{@{}l}{\textbf{Classical / gradient-boosted baselines}} \\
+  \midrule
+  LightGBM (global, 48 feat.)      & \textbf{0.495} & --- & best overall, all periods \\
+  Clustered LSTM (7$\times$, raw)  & 0.760          & --- & \\
+  ETS + MinTrace                   & 2.589          & --- & category-level anomaly (Sec.~4) \\
+  \addlinespace
+  \multicolumn{4}{@{}l}{\textbf{Neural sequence baseline (N-BEATS-I)}} \\
+  \midrule
+  N-BEATS-I (15 steps)             & 1.602          & --- & \\
+  N-BEATS-I (1000 steps)           & 1.674          & --- & worse w/ more training (Sec.~4) \\
+  \addlinespace
+  \multicolumn{4}{@{}l}{\textbf{Raw-sales SSM (no reconciliation)}} \\
+  \midrule
+  S4D-Real                         & 1.367          & --- & \\
+  Mamba (\texttt{mamba\_global})   & 1.282          & $1.279 \pm 0.007$ & most seed-stable variant tested \\
+  \addlinespace
+  \multicolumn{4}{@{}l}{\textbf{Feature-augmented SSM (22 safe features, no reconciliation)}} \\
+  \midrule
+  S4D-Real + feat                  & 1.345          & --- & \\
+  Mamba + feat (\texttt{mamba\_feat}) & 1.190       & $1.155 \pm 0.041$ & \\
+  \addlinespace
+  \multicolumn{4}{@{}l}{\textbf{Mamba + Stage-2 reconciliation, raw input (ablation)}} \\
+  \midrule
+  \texttt{diff\_mint\_log} (original method) & 1.335 & $1.338 \pm 0.013$ & not sig.\ vs.\ unreconciled \\
+  \texttt{levelwise\_wls}          & 1.164          & $1.109 \pm 0.047$ & harmful weighting \\
+  \texttt{erm} (learned matrix $G$) & 1.119         & $1.128 \pm 0.037$ & free-form underperforms closed-form \\
+  \texttt{sharq\_inspired}         & 0.972          & $1.066 \pm 0.085 \dagger$ & seed-unstable \\
+  \texttt{wrmsse}                  & 0.904          & $0.907 \pm 0.038$ & \\
+  \texttt{levelwise}               & 0.904          & $0.900 \pm 0.036$ & \\
+  \texttt{projection\_ols}         & 0.901          & $0.898 \pm 0.037$ & best prior closed-form method \\
+  \addlinespace
+  \multicolumn{4}{@{}l}{\textbf{Mamba + Stage-2 reconciliation, feature input (ablation)}} \\
+  \midrule
+  \texttt{feat\_sharq\_inspired}   & 1.198          & $1.147 \pm 0.062 \dagger$ & seed-unstable \\
+  \texttt{feat\_wrmsse}            & 1.113          & $1.100 \pm 0.080 \dagger$ & seed-unstable \\
+  \texttt{feat\_levelwise}         & 1.087          & $1.091 \pm 0.071 \dagger$ & seed-unstable; feat+recon sub-additive \\
+  \addlinespace
+  \multicolumn{4}{@{}l}{\textbf{HR-Mamba (this reporting period, seed 42 only, smoke-scale budget)}} \\
+  \midrule
+  F1 \texttt{learned\_mint} (level-tied $W$)      & 0.909 & --- & $\approx$ \texttt{projection\_ols} \\
+  F1b \texttt{learned\_mint\_node} (per-node $W$) & 0.909 & --- & $\approx$ F1 (budget-limited) \\
+  F3 \texttt{learned\_mint\_hier\_film}           & 0.851 & --- & $\approx$ F2 \\
+  F2 \texttt{learned\_mint\_treescan}             & \textbf{0.851} & --- & \textbf{new overall best (Mamba family)} \\
+\end{longtable}
+\endgroup
+
+\newpage
+% ══════════════════════════════════════════════════════════════════════════════
+\part{Summary of Prior Work}
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Research Setting}
+
+The project benchmarks \textbf{Mamba-based Structured State-Space Models
+(SSMs)} against established forecasting baselines for hierarchical retail
+demand forecasting, using the M5 Forecasting Accuracy dataset
+\cite{makridakis2022m5} restricted to a single store, \textbf{CA\_1}
+(3{,}049 bottom-level item$\times$store series, all 12 M5 hierarchy levels
+populated, 9{,}180 series in total, horizon $h = 28$ days). Full dataset,
+hierarchy-construction, and feature-engineering detail is given in the
+Phase~1/2 report (June 2026); it is not repeated here. Two evaluation tools
+are used throughout both parts of this report:
+
+\begin{itemize}[noitemsep]
+  \item \textbf{WRMSSE} (Weighted RMSSE) --- the official M5 metric, averaged
+        over the 12 hierarchy levels with dollar-sales weights recomputed
+        within the CA\_1 subset (not comparable to the full M5 leaderboard).
+  \item \textbf{Diebold--Mariano (DM) test} \cite{diebold1995dm} --- pairwise
+        statistical significance on the squared-error loss differential,
+        $h$--1 Newey--West lags. A positive DM statistic means model~1 has
+        higher loss (model~2 is better).
+\end{itemize}
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Baseline and SSM Benchmarking}
+
+\subsection{Baseline Models}
+
+Four baselines were implemented: \textbf{ETS+MinTrace} (per-series
+exponential smoothing with a bespoke MinTrace-WLS reconciliation, since the
+\texttt{hierarchicalforecast} library's API proved unstable across
+versions), \textbf{LightGBM} (single global model, Kaggle-informed 48-feature
+set, Tweedie objective), \textbf{Clustered LSTM} (one 2-layer LSTM per M5
+department), and \textbf{N-BEATS-I} (trend+seasonality basis decomposition).
+
+\subsection{Raw and Feature-Augmented SSMs}
+
+Two SSM architectures were implemented in pure PyTorch (no CUDA-specific
+kernels, so they run on Apple MPS): \textbf{S4D-Real} \cite{gu2022s4d}
+(diagonal SSM, FFT convolution kernel, $O(L\log L)$) and \textbf{Mamba}
+\cite{gu2023mamba} (selective SSM, input-dependent $\Delta, B, C$). Each was
+benchmarked both on raw sales
+history alone and on the 22-column ``SSM-safe'' feature subset (lags,
+rolling statistics, price, release --- calendar/SNAP features excluded,
+since a direct multi-step SSM was found to leak the forecast date into the
+input window through them, causing 62\% zero predictions).
+
+\begin{table}[H]
+  \centering
+  \caption{Baseline and raw/feature-augmented SSM results (CA\_1, $h=28$).}
+  \label{tab:prior_baseline}
+  \begin{tabular}{lr}
+    \toprule
+    Model & WRMSSE \\
+    \midrule
+    \textbf{LightGBM (global, 48 features)} & \textbf{0.495} \\
+    Clustered LSTM (raw sales) & 0.760 \\
+    Mamba (raw sales, no reconciliation) & 1.295 \\
+    Mamba + feat (22 safe features, no reconciliation) & 1.159 \\
+    Mamba + DiffRecon (raw, log1p-MSE Stage-2) & 1.326 \\
+    S4D-Real (raw sales) & 1.367 \\
+    S4D-Real + feat & 1.345 \\
+    N-BEATS-I (15 training steps) & 1.602 \\
+    N-BEATS-I (1000 training steps) & 1.674 \\
+    ETS + MinTrace & 2.589 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Reconciliation Ablation (12 Variants)}
+
+Seven differentiable Stage-2 reconciliation losses were implemented and
+ablated on top of raw-sales Mamba, plus three of them repeated on top of the
+feature-augmented Mamba backbone (Stage~1: 30-epoch MSE pretrain; Stage~2:
+10-epoch fine-tune on a single full-hierarchy forward pass, back-propagating
+through the summing matrix $\mathbf{S}$):
+\texttt{diff\_mint\_log} (original log1p-MSE), \texttt{wrmsse} (differentiable
+WRMSSE surrogate), \texttt{levelwise} (per-level MSE / level variance),
+\texttt{projection\_ols} (fixed MinTrace-OLS projection \cite{wickramasuriya2019mint}
+$P = S(S^\top S)^{-1}S^\top$), \texttt{erm} (learned reconciliation matrix
+$G$, OLS-initialised), \texttt{levelwise\_wls} (inverse-variance weighting),
+and \texttt{sharq\_inspired} (per-level MAE, outlier-robust).
+
+\begin{table}[H]
+  \centering
+  \caption{Mamba reconciliation ablation, seed 42 (CA\_1, $h=28$). Values
+           re-verified against \texttt{artifacts/seed\_42/mamba\_ablation\_results.csv}.}
+  \label{tab:ablation}
+  \begin{tabular}{lr}
+    \toprule
+    Variant & WRMSSE \\
+    \midrule
+    \texttt{mamba\_recon\_projection\_ols} & \textbf{0.901} \\
+    \texttt{mamba\_recon\_wrmsse}           & 0.904 \\
+    \texttt{mamba\_recon\_levelwise}        & 0.904 \\
+    \texttt{mamba\_recon\_sharq\_inspired}  & 0.972 \\
+    \texttt{mamba\_recon\_feat\_levelwise}  & 1.087 \\
+    \texttt{mamba\_recon\_feat\_wrmsse}     & 1.113 \\
+    \texttt{mamba\_recon\_erm}              & 1.119 \\
+    \texttt{mamba\_recon\_levelwise\_wls}   & 1.164 \\
+    \texttt{mamba\_recon\_feat\_sharq\_inspired} & 1.198 \\
+    \texttt{mamba\_global} (no reconciliation, baseline) & 1.282 \\
+    \texttt{mamba\_recon\_diff\_mint\_log} (original method) & 1.335 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\noindent Diebold--Mariano testing confirmed: \texttt{projection\_ols},
+\texttt{wrmsse}, and \texttt{levelwise} are each significantly better than
+the unreconciled baseline ($p < 0.001$); \texttt{diff\_mint\_log} and
+\texttt{levelwise\_wls} are \emph{not} significantly different from (or
+significantly worse than) the unreconciled baseline; \texttt{erm} is
+significantly better than baseline but significantly worse than the
+closed-form projection methods.
+
+\subsection{Multi-Seed Robustness}
+
+Nine of the twelve variants were re-run under seeds $\{1, 7, 42\}$ to check
+reproducibility (Table~\ref{tab:multiseed}; instability flagged at
+relative std $> 5\%$).
+
+\begin{table}[H]
+  \centering
+  \caption{Multi-seed WRMSSE (seeds 1, 7, 42). Source: \texttt{artifacts/multi\_seed\_leaderboard.md}.}
+  \label{tab:multiseed}
+  \begin{tabular}{lrrrc}
+    \toprule
+    Variant & Mean WRMSSE & Std & Rel.\ std\% & Unstable? \\
+    \midrule
+    \texttt{projection\_ols}       & 0.898 & 0.037 & 4.1 & \\
+    \texttt{levelwise}             & 0.900 & 0.036 & 4.0 & \\
+    \texttt{wrmsse}                & 0.907 & 0.038 & 4.2 & \\
+    \texttt{sharq\_inspired}       & 1.066 & 0.085 & 8.0 & \checkmark \\
+    \texttt{feat\_levelwise}       & 1.091 & 0.071 & 6.5 & \checkmark \\
+    \texttt{feat\_wrmsse}          & 1.100 & 0.080 & 7.3 & \checkmark \\
+    \texttt{levelwise\_wls}        & 1.109 & 0.047 & 4.3 & \\
+    \texttt{erm}                   & 1.128 & 0.037 & 3.2 & \\
+    \texttt{feat\_sharq\_inspired} & 1.147 & 0.062 & 5.4 & \checkmark \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Challenges Encountered (Prior Work)}
+
+\begin{itemize}[leftmargin=*]
+  \item \textbf{No CUDA kernels available.} Mamba's parallel associative scan
+        (the \texttt{mamba-ssm} library) requires custom CUDA kernels not
+        available on Apple MPS; the pure-Python sequential scan used instead
+        was the dominant cost, $\sim$23$\times$ slower than S4D's FFT
+        convolution for an equivalent 30-epoch run.
+  \item \textbf{\texttt{hierarchicalforecast} API instability} necessitated a
+        bespoke MinTrace-WLS implementation for the ETS baseline.
+  \item \textbf{Reconciliation-loss/metric misalignment.} The original
+        log1p-MSE reconciliation loss improved bottom-level RMSSE but showed
+        no significant WRMSSE improvement over the unreconciled baseline ---
+        the log transform suppresses gradients for high-demand series and is
+        not aligned with the (unlogged) WRMSSE objective. This motivated the
+        \texttt{wrmsse}/\texttt{levelwise}/\texttt{projection\_ols} surrogate
+        losses that superseded it.
+  \item \textbf{Feature $+$ reconciliation is sub-additive.} Every
+        \texttt{mamba\_recon\_feat\_*} variant underperforms the equivalent
+        raw-input \texttt{mamba\_recon\_*} variant --- the feature-augmented
+        backbone's more stable loss landscape appears to reduce the
+        reconciliation gradient's effective signal.
+  \item \textbf{N-BEATS regressed with more training} (1000 steps, WRMSSE
+        1.674, vs 15 steps, 1.602) --- root cause not conclusively
+        identified; noted as an open item.
+  \item \textbf{ETS+MinT category-level anomaly}: Total-level RMSSE (0.49) is
+        competitive, but category-level RMSSE is anomalously high
+        ($\approx 4.1$--$4.3$) --- MinTrace cannot correct the per-category
+        bias in independently-fitted per-series ETS models the way
+        cross-learning models implicitly can.
+\end{itemize}
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Conclusions from Prior Work}
+
+\begin{enumerate}[leftmargin=*]
+  \item \textbf{LightGBM with engineered features remains the ceiling}
+        (WRMSSE 0.495) --- no raw-sequence SSM variant tested came close;
+        the gap reflects the value of the 48 hand-crafted features (rolling
+        demand statistics dominate LightGBM's own feature-importance
+        ranking) more than any architectural shortfall in the SSMs.
+  \item \textbf{Metric-aligned Stage-2 reconciliation is the single biggest
+        lever available to Mamba}: \texttt{projection\_ols} cuts WRMSSE by
+        $\approx$30\% relative to the unreconciled baseline (1.282 $\to$
+        0.901), all three top methods significant at $p<0.001$.
+  \item \textbf{More learned flexibility in the reconciliation step does not
+        help}: the free-form learned matrix (\texttt{erm}) underperforms the
+        fixed closed-form projection (\texttt{projection\_ols}) despite
+        having far more parameters --- this became the guiding hypothesis
+        for the learned-weight projection head reported in Part~II.
+  \item \textbf{Not every method that beats the baseline is trustworthy}:
+        the multi-seed check surfaced three variants
+        (\texttt{sharq\_inspired} and both \texttt{feat\_*} MAE/MSE
+        variants) with relative WRMSSE std $>5\%$ across seeds --- a result
+        that looks good on a single seed can still be an unreliable method
+        choice.
+\end{enumerate}
+
+\newpage
+% ══════════════════════════════════════════════════════════════════════════════
+\part{Current Work: HR-Mamba --- Native Hierarchical Reconciliation}
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Motivation and Objectives}
+
+Part~I's central finding was that \emph{Stage-2, post-hoc} reconciliation is
+effective but capped: a differentiable projection applied only to the
+network's final bottom-level output, however well-designed, cannot make the
+network's own \emph{intermediate representations} hierarchy-aware. The
+present work package, \textbf{HR-Mamba}, has two goals: (0)~make the
+codebase fast enough on Apple Silicon that more ambitious architecture
+changes are practical to iterate on, then (1)~test whether hierarchical
+reconciliation can be made \emph{native} to the Mamba backbone through three
+extensions --- a learnable coherence-guaranteed projection head, cross-level
+state exchange inside the network during training, and hierarchy-conditioned
+selective dynamics --- benchmarked against the current best
+(\texttt{mamba\_recon\_projection\_ols}, WRMSSE 0.901).
+
+Four ground rules governed every change: (i)~minimal, targeted diffs with an
+explicit justification for each; (ii)~every new behaviour gated behind a
+config flag, with the default MSE/no-reconciliation path unchanged;
+(iii)~every new module \emph{identity-at-init} (an ``enabled but untrained''
+module is numerically equivalent to the module being disabled), verified by
+a dedicated unit test; (iv)~seed-scoped artefacts
+(\texttt{artifacts/seed\_\{seed\}/}) and no overwriting of prior results.
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Phase 0: Apple Silicon (MPS) Integration}
+
+\subsection{Implementation}
+
+A new \texttt{mps\_selective\_scan.py} module implements the Mamba
+recurrence
+\[
+  h_t = A_t \odot h_{t-1} + B_t \odot u_t, \qquad y_t = (C_t \odot h_t)\,,
+\]
+via two MPS-safe strategies in addition to the existing sequential
+reference: \texttt{selective\_scan} (a Hillis--Steele sequential-doubling
+prefix scan, $O(\log L)$ rounds) and \texttt{selective\_scan\_chunked} (the
+same recurrence processed in \texttt{chunk\_size}-length windows, carrying
+state between chunks, bounding peak memory to $O(B \cdot \text{chunk})$
+rather than $O(B\cdot L)$). Both are deliberately \emph{linear-space}, not
+the $\exp(\mathrm{cumsum}(\log A))$ log-space trick, which overflows fp32 at
+longer sequence lengths with no float64 fallback available on MPS. A
+companion \texttt{device.py} centralises device selection
+(cuda~$>$~mps~$>$~cpu), a \texttt{torch.compile} wrapper with a
+inductor~$\to$~aot\_eager~$\to$~eager fallback chain, and an autocast
+context manager. Seven new unit tests
+(\texttt{tests/test\_mps\_scan.py}) verify forward and gradient equivalence
+across all three scan modes, including non-power-of-two chunk sizes.
+
+\subsection{Benchmark Result and Root Cause}
+
+Contrary to the intuitive expectation that a parallel scan should be
+faster, \texttt{parallel}/\texttt{chunked} were measured \textbf{slower}
+than \texttt{sequential} on this machine's MPS backend at the real training
+shape ($B=256$, $L=56$, $d_\text{inner}=128$, $d_\text{state}=16$):
+
+\begin{table}[H]
+  \centering
+  \caption{Scan-mode wall-clock, single \texttt{SelectiveSSM} forward pass.}
+  \label{tab:scanbench}
+  \begin{tabular}{lrr}
+    \toprule
+    Mode & ms/iter & vs.\ sequential \\
+    \midrule
+    Sequential & 17.8 & 1.00$\times$ \\
+    Parallel   & 68.3 & 0.26$\times$ (slower) \\
+    Chunked (16) & 54.9 & 0.32$\times$ (slower) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Root-caused by scaling batch size at fixed shape: at $B=1$ the parallel
+scan is \emph{faster} (0.47\,ms vs 1.87\,ms); at $B=256$ it is
+$3.8\times$ \emph{slower}. This rules out a fixed per-kernel-launch cost (an
+in-place-buffer variant that avoids \texttt{torch.cat} entirely showed no
+improvement either) and instead points to \textbf{work-inefficiency}: naive
+Hillis--Steele performs $O(L\log L)$ elementwise operations against the
+sequential loop's $O(L)$; at large batch this extra compute dominates,
+whereas at $B{=}1$ there is too little total work for the reduced step
+count to matter. \texttt{torch.compile} recovers most of the gap (68.3\,ms
+$\to$ 22.2\,ms) by fusing the per-round operations, without any algorithmic
+change.
+
+\subsection{A More Severe Finding: Out-of-Memory Under Gradient Tracking}
+
+The above benchmark used \texttt{torch.no\_grad()}. Under actual Stage-2
+training --- a single gradient-tracked forward pass over all
+$n_\text{bottom}=3{,}049$ series at once --- the parallel scan retains
+\emph{every} Hillis--Steele round's intermediate tensor for backpropagation
+(not just the final result), and this run \textbf{exhausted MPS memory at
+26.7\,GiB}. This escalated the finding from a performance preference to a
+correctness/feasibility blocker: the default \texttt{scan\_mode} in
+\texttt{configs/default.yaml} was changed from \texttt{parallel} to
+\texttt{sequential} (a compute-path change only --- the three modes are
+numerically equivalent, verified by the test suite, though not
+bit-identical, which is flagged explicitly as a deliberate, evidence-driven
+exception to the ``default path unchanged'' rule).
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Phase 1: Learned-Weight MinTrace Projection Head}
+
+\subsection{Design}
+
+Motivated by Part~I's finding that free-form learned reconciliation
+(\texttt{erm}) underperforms the fixed closed-form projection, this phase
+asks a narrower question: can \emph{learning only the weighting}, with the
+projection \emph{structure} held fixed, do better than either extreme?
+
+\[
+  \tilde{\mathbf y} = \mathbf S\,(\mathbf S^\top \mathbf W \mathbf S)^{-1}
+  \mathbf S^\top \mathbf W\,\hat{\mathbf y}, \qquad
+  \mathbf W = \mathrm{diag}\bigl(\mathrm{softplus}(w) + \varepsilon\bigr)
+\]
+
+This is coherent (in $\mathrm{col}(\mathbf S)$) for \emph{any} $w$, by
+construction --- the structural guarantee does not depend on the weights.
+At $\mathrm{softplus}(w){=}1$ (identity-at-init), it reproduces the fixed
+\texttt{projection\_ols} projection exactly. Two tying schemes are
+compared: \textbf{F1} ties $w$ to the 12 hierarchy levels (12 parameters,
+matching the ERM lesson's implied preference for regularisation); \textbf{F1b}
+gives every one of the $n_\text{all}=9{,}180$ nodes its own weight. The
+linear solve $(\mathbf S^\top \mathbf W \mathbf S)^{-1}$ (a $3{,}049 \times
+3{,}049$ system) uses either direct Cholesky factorisation or 15 unrolled
+conjugate-gradient iterations with an implicit matrix-vector product ---
+never materialising the $3{,}049^2$ matrix --- selected automatically by
+device (Cholesky on CUDA, CG elsewhere).
+
+\subsection{Results}
+
+\begin{table}[H]
+  \centering
+  \caption{Learned MinTrace results, seed 42.}
+  \label{tab:f1results}
+  \begin{tabular}{lrl}
+    \toprule
+    Variant & WRMSSE & vs.\ \texttt{projection\_ols} (0.901) \\
+    \midrule
+    F1 (level-tied, 12 params)  & 0.909 & $p=0.23$, not significant \\
+    F1b (per-node, 9{,}180 params) & 0.909 & $p=0.23$, not significant (identical to F1) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Both are significantly better than the unreconciled baseline, \texttt{erm},
+and \texttt{levelwise\_wls} ($p<0.005$ each), but statistically
+indistinguishable from the fixed \texttt{projection\_ols}/\texttt{wrmsse}/
+\texttt{levelwise} methods. F1 and F1b are also indistinguishable from
+\emph{each other} --- their per-epoch loss trajectories track almost
+exactly. With only 10 Stage-2 epochs and gradient signal diluted 765$\times$
+more thinly across F1b's 9{,}180 parameters than F1's 12, the per-node
+weights barely moved off their identity-at-init values; this is a training
+\emph{budget} limitation, not evidence that free per-node weighting is safe
+at scale, and is flagged as an open question for Part~II's future work.
+
+\subsection{Infrastructure Issues Found and Fixed}
+
+Two real, pre-existing bugs were found and fixed while wiring this
+experiment into the ablation runner, both silently affecting prior-session
+work as well as this one:
+
+\begin{enumerate}[leftmargin=*]
+  \item The ablation script's Stage-2 sweep always iterated a hardcoded
+        7-method list and overwrote \texttt{recon\_method} on every
+        iteration, so a config-requested method outside that list could
+        never actually run --- this had silently affected the prior
+        session's \texttt{composite\_tweedie} (Tweedie-likelihood
+        composite loss) experiment too, despite its config and loss code
+        being otherwise complete. Fixed generically: an out-of-list method
+        now runs as one additional Stage-2 variant.
+  \item \texttt{MambaDiffReconModel} sourced \texttt{scan\_mode} only from
+        \texttt{models.mamba\_global}, silently ignoring any
+        \texttt{models.mamba\_recon} override --- relevant given the
+        Phase~0 OOM finding above, since it made a per-experiment Stage-2
+        scan-mode override impossible.
+\end{enumerate}
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Phase 2: TreeScan --- Cross-Level State Exchange}
+\label{sec:treescan}
+
+\subsection{Design}
+
+In the spirit of end-to-end coherent hierarchical forecasting approaches
+that push reconciliation inside the model rather than applying it
+post-hoc \cite{rangapuram2021hiere2e}, TreeScan interleaves the temporal
+Mamba blocks with a per-timestep hierarchy pass, so hidden representations
+themselves become approximately coherent rather than only the Stage-2
+output:
+\begin{align*}
+  \text{bottom-up:}\quad & z_p \leftarrow z_p + \sigma(g_\text{up})\cdot
+    \mathrm{MLP}_\text{up}\!\Bigl(\operatorname*{mean}_{c\in C(p)} z_c\Bigr) \\
+  \text{top-down:}\quad  & z_c \leftarrow z_c + \sigma(g_\text{dn})\cdot
+    \mathrm{MLP}_\text{dn}(z_{p(c)})
+\end{align*}
+with $g_\text{up}, g_\text{dn}$ initialised to $-6$ ($\sigma(-6)\approx
+0.0025$) and each MLP's output layer zero-initialised --- an
+\emph{exact}, not merely approximate, identity at initialisation.
+
+\paragraph{A data-driven hierarchy tree.} M5's 12 levels form a
+\emph{grouped} (crossed) hierarchy, not a strict tree, and for a
+single-store subset several levels are numerically degenerate aliases of
+one another (state $\equiv$ store $\equiv$ total, since there is only one
+store). Rather than hardcoding M5's level semantics, \texttt{parent(i)} is
+defined as the node with the \emph{smallest} bottom-series support that
+\emph{strictly} contains node $i$'s support, computed directly from the
+summing matrix $\mathbf S$. This generalises correctly to a non-degenerate
+multi-store subset without modification. Verified on the real CA\_1 $\mathbf
+S$ matrix: three independent roots (\texttt{Total}, \texttt{CA},
+\texttt{CA\_1} --- the degenerate aliases, affecting exactly 3 of 9{,}180
+nodes), no cycles, every bottom node reaches a root within 3 hops, tree
+construction in 22\,ms.
+
+\paragraph{Stage T.} A new training stage is inserted between Stage~1 and
+Stage~2. The Stage-1-trained backbone is ``grafted'' onto a new
+TreeScan-capable network (matching weights copied via
+\texttt{load\_state\_dict(..., strict=False)}; the new TreeScan parameters
+start at their own identity-at-init) and jointly fine-tuned on sampled
+full-hierarchy time windows --- all $n_\text{all}=9{,}180$ nodes from a
+single time offset per step --- against a per-level WRMSSE-style loss
+computed directly on the network's own all-level output (no $\mathbf S \cdot
+\hat{\mathbf y}_\text{bottom}$ projection needed, since the network predicts
+every level natively in this mode). Standard per-series inference never
+requests this mode, so TreeScan's effect on forecasts flows entirely
+through the jointly-tuned shared weights, not through the module itself
+firing at prediction time.
+
+\subsection{An OOM and Its Fix}
+
+Even under \texttt{scan\_mode=sequential}, the first real run of Stage~T
+exhausted MPS memory (27\,GiB) --- not a scan-algorithm issue this time, but
+simply that $n_\text{all}=9{,}180$ (3$\times$ Phase~1's $n_\text{bottom} =
+3{,}049$) exceeds what fits when every one of 4 stacked Mamba layers'
+56-timestep recurrent activations are retained simultaneously for
+backpropagation. Fixed with gradient checkpointing
+\cite{chen2016checkpoint} on each temporal block, applied only during
+tree-mode forward passes (gated on the same flag that enables TreeScan, so
+Stage~1/2 and inference are unaffected): recomputes each block's forward
+pass during backward instead of storing it, trading compute for
+$\sim n_\text{layers}\times$ less peak memory. Verified to produce
+\emph{identical} outputs and gradients to an uncheckpointed replay (both ad
+hoc and as a permanent regression test).
+
+\subsection{Results}
+
+\begin{table}[H]
+  \centering
+  \caption{TreeScan result, seed 42, smoke-scale budget (3 sampled windows
+           $\times$ 3 Stage-T epochs).}
+  \label{tab:f2results}
+  \begin{tabular}{lrl}
+    \toprule
+    Comparison & DM statistic & $p$-value \\
+    \midrule
+    vs.\ F1 (\texttt{learned\_mint}, 0.909)          & 3.77 & \textbf{0.0002} \\
+    vs.\ \texttt{projection\_ols} (0.901, prior best) & 2.15 & \textbf{0.032} \\
+    vs.\ \texttt{mamba\_global} (unreconciled)        & 3.53 & \textbf{0.0004} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\noindent \textbf{WRMSSE $= 0.851$} --- a new overall best across every
+variant tested to date, a $5.6\%$ relative improvement over the prior best
+closed-form method and $6.4\%$ over the learned projection head alone,
+significant against every other variant tested. This is achieved with a
+Stage-T budget (3 windows $\times$ 3 epochs) an order of magnitude smaller
+than a tuned run would use, indicating cross-level state exchange during
+training is a substantially larger lever than output-projection
+reconciliation alone.
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Phase 3: Hierarchy-Conditioned Selective Dynamics}
+
+\subsection{Design}
+
+Extends the FiLM-style static conditioning already available in the
+codebase (item/dept/category embeddings injected into $\Delta, B, C$) with a
+per-hierarchy-level embedding, meaningful only inside Stage~T's tree-mode
+forward pass (standard bottom-only batches contain series from a single
+level, so there is nothing for a level embedding to distinguish there). The
+interpretation under test: selectivity learning level-dependent effective
+timescales --- small $\Delta$ (slow forgetting) for smooth aggregate levels,
+larger $\Delta$ (fast switching) for intermittent bottom-level demand.
+
+\subsection{A Subtle Design Bug, Caught Before Any Run}
+
+The natural first implementation reused the existing \texttt{film\_selectivity}
+flag to give the network's blocks FiLM capability. This was rejected after
+tracing the consequence: \texttt{film\_selectivity=true} also activates the
+\emph{bottom-level} item/dept/category conditioning path at
+\texttt{predict()} time (a separate, unrelated mechanism gated by the same
+top-level flag). Because Stage~T only ever trains the FiLM weights against a
+\emph{level}-derived conditioning vector, standard inference would have fed
+an entirely different, untrained-for-this-purpose item/dept/category vector
+through those same weights --- a real correctness bug, caught during design
+review rather than by a failed run. The fix decouples a new \texttt{hier\_film}
+flag from \texttt{film\_selectivity} entirely: enabling it alone gives the
+blocks FiLM capability without touching the bottom-level conditioning path
+at all, verified by a dedicated isolation test.
+
+\subsection{A Second, Deeper Bug: Top-Level Config Forwarding}
+
+While wiring \texttt{hier\_film} through, the first real training run's log
+showed the flag silently inactive despite being set correctly in the merged
+experiment config. Root cause: \texttt{MambaDiffReconModel.\_\_init\_\_}
+reconstructs a \emph{minimal} config dictionary for its superclass
+constructor call, containing only the merged \texttt{models.mamba\_global}
+settings --- silently dropping the top-level \texttt{loss},
+\texttt{conditioning}, and \texttt{train} sections that the base class
+actually reads its settings from. This is a \emph{pre-existing} issue
+(present since before this reporting period) that had gone unnoticed because
+Stage~1 is always skipped for reconciliation variants (cached weights are
+reused), and no prior experiment had needed a top-level flag to reach a
+\texttt{mamba\_recon\_*}-family model. The run in progress was stopped,
+the config forwarding fixed, a regression test added, and the run repeated.
+Confirmed (by inspecting the affected experiments' configs) that this fix
+does not change any already-recorded Phase~1/2 result, since those configs
+set every affected flag to its existing default value explicitly.
+
+\subsection{Results}
+
+\begin{table}[H]
+  \centering
+  \caption{Hierarchy-FiLM result, seed 42, same budget as Phase~2.}
+  \label{tab:f3results}
+  \begin{tabular}{lrl}
+    \toprule
+    Comparison & DM statistic & $p$-value \\
+    \midrule
+    vs.\ F2 (TreeScan alone, 0.85104) & 0.99 & 0.32 (not significant) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\noindent \textbf{WRMSSE $= 0.85105$} --- numerically and statistically
+indistinguishable from F2. A clean null result: hierarchy-level FiLM
+conditioning adds nothing measurable on top of TreeScan's cross-level state
+exchange at this training budget. Consistent with the Phase~1 story
+(F1 vs.\ F1b): Stage~2's loss trajectory was virtually identical to F2's by
+design (the level-conditioning vector is never active during Stage~2), and
+3 sampled windows $\times$ 3 Stage-T epochs may simply be too little for the
+near-zero-init level-embedding gates to move enough to matter --- an open
+question, not a closed one.
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Phase 4: Consolidated Results}
+
+A third infrastructure gap was found and fixed while consolidating results:
+each experiment-config run's ``extra variant'' mechanism only tracked the
+one method requested by \emph{that} invocation, so running F1
+$\to$ F1b $\to$ F2 in sequence caused each new run's aggregate results table
+to silently drop every \emph{other} run's row (though the underlying
+per-model forecast caches were untouched). Fixed with an accumulation step
+that scans the seed's artefact directory for any cached variant not already
+present in the current run and folds it in --- confirmed by re-running with
+no experiment config (all cache hits) and recovering all 15 variants tried
+this reporting period in one table.
+
+\begin{table}[H]
+  \centering
+  \caption{HR-Mamba experiment matrix, seed 42, vs.\ the strongest prior
+           method. All differences vs.\ \texttt{projection\_ols} and vs.\
+           F1 are Diebold--Mariano significant except where noted.}
+  \label{tab:phase4summary}
+  \begin{tabular}{lrl}
+    \toprule
+    Variant & WRMSSE & Note \\
+    \midrule
+    \texttt{learned\_mint\_treescan} (F2)   & \textbf{0.85104} & new best; $p{=}0.0002$ vs.\ F1 \\
+    \texttt{learned\_mint\_hier\_film} (F3) & 0.85105          & $\approx$ F2 ($p{=}0.32$) \\
+    \texttt{learned\_mint} (F1)             & 0.90945          & $\approx$ prior best ($p{=}0.23$) \\
+    \texttt{learned\_mint\_node} (F1b)      & 0.90945          & $\approx$ F1 (budget-limited) \\
+    \texttt{projection\_ols} (prior best)   & 0.90099          & --- \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Headline Finding}
+
+Cross-level state exchange \emph{inside} the network during training
+(TreeScan) is a substantially bigger lever than Stage-2-only output
+reconciliation, including the learned-weight extension to it developed in
+Phase~1 --- a result obtained, moreover, at a fraction of a fully-tuned
+Stage-T budget. Adding hierarchy-level selectivity on top (Phase~3) does
+not help further at this budget, though whether it would with more training
+remains untested.
+
+\subsection{Test Coverage}
+
+The unit test suite grew from 27 tests (start of this reporting period) to
+69, covering: scan-mode numerical/gradient equivalence (7), the learned
+MinTrace projection's coherence guarantee and closed-form-equivalence at
+initialisation (10), the hierarchy-tree construction and TreeScan block
+(10), gradient-checkpointing correctness (1, embedded in the TreeScan
+suite), the conditioning module extensions and the \texttt{hier\_film}
+isolation property (23), and top-level config forwarding (4). All 69 pass.
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Observations}
+
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Every phase this period surfaced at least one pre-existing
+        infrastructure bug}, not a bug introduced by the new feature itself:
+        a dead \texttt{scan\_mode} config key, a Stage-2 sweep that could
+        never honour a config-requested method outside its hardcoded list
+        (silently affecting a prior-session experiment too), a config-forwarding
+        gap that silently drops three entire config sections for any
+        reconciliation-family model, and a results-accumulation gap that
+        drops other experiments' rows from the shared comparison table.
+        None were visible from reading the code in isolation; each surfaced
+        only when a new experiment actually exercised the code path for the
+        first time. This suggests the codebase would benefit from an
+        integration-level smoke test that exercises the full
+        config$\to$model$\to$train$\to$predict path for at least one
+        variant of each model family, rather than relying solely on
+        unit-level correctness tests for individual modules.
+  \item \textbf{Identity-at-init discipline paid for itself repeatedly.}
+        Every new module (learned MinTrace head, TreeScan block, hierarchy
+        FiLM) was designed so that ``enabled but untrained'' is numerically
+        provable-equivalent to ``disabled,'' and every one of those
+        equivalences was checked by a dedicated test \emph{before} the
+        first real training run. The one genuine correctness bug that would
+        have silently corrupted a result (Section~5.2's coupling between
+        \texttt{hier\_film} and the bottom-level conditioning path) was
+        caught this way, at design time, not discovered post hoc by an
+        anomalous result.
+  \item \textbf{The MPS memory ceiling is a moving target across model
+        scale, not a fixed property of a given architecture.} The same
+        scan implementation, numerically identical either way, was safe at
+        $n_\text{bottom}=3{,}049$ and unsafe at $n_\text{all}=9{,}180$ ---
+        both the algorithm-level (Phase~0) and shape-level (Phase~2) OOMs
+        were discovered only by actually running at the target scale, not
+        by static reasoning about tensor shapes beforehand.
+  \item \textbf{Smoke-scale training budgets are useful for finding bugs
+        but not for closing an ablation question.} F1 vs.\ F1b and F2 vs.\
+        F3 both produced statistically clean \emph{but budget-confounded}
+        null results --- in both cases the loss trajectories were
+        near-identical for a structural reason (diluted gradient across
+        many more parameters; a conditioning path that is architecturally
+        inert outside Stage~T), not necessarily because the tested
+        hypothesis is false. This is flagged explicitly in each case rather
+        than reported as a settled negative finding.
+\end{itemize}
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Future Directions}
+
+\begin{enumerate}[leftmargin=*]
+  \item \textbf{Scale up Stage~T's training budget.} The current
+        \texttt{treescan.n\_windows}/\texttt{epochs} (3/3) are explicitly
+        smoke-scale; the configs' own comments flag 15--20/10 as a more
+        realistic target. This would also give the F1-vs-F1b and F2-vs-F3
+        comparisons a fairer chance to resolve, since both current null
+        results are plausibly budget-limited rather than settled.
+  \item \textbf{Multi-seed reproduction of the winning chain.} All HR-Mamba
+        results in this report are seed~42 only; Part~I's multi-seed check
+        (Table~\ref{tab:multiseed}) showed that single-seed WRMSSE
+        rankings are not always reliable, so the F2/F3 chain should be
+        re-run under seeds $\{0, 1, 2\}$ before treating 0.851 as a stable
+        result.
+  \item \textbf{F4 --- combine with the best Tweedie likelihood head.} The
+        original plan's Experiment~A ($p$-sweep for a Tweedie negative
+        log-likelihood Stage-1 loss, \texttt{configs/exp\_A\_p1.\{1,2,3,5\}.yaml})
+        has not been run this reporting period, so there is no empirical
+        best $p$ to combine with F3 yet.
+  \item \textbf{A work-efficient (Blelloch) parallel scan.} Phase~0's naive
+        Hillis--Steele scan is $O(L\log L)$ work; a two-pass work-efficient
+        scan would be $O(L)$, likely closing the remaining gap to
+        \texttt{sequential} (and probably overtaking it) without needing
+        \texttt{torch.compile} as a crutch --- not attempted this period, a
+        materially larger implementation than what exists now.
+  \item \textbf{Investigate why per-node MinTrace weighting (F1b) doesn't
+        diverge under a longer budget}, mirroring the ERM lesson, or
+        confirm that it remains safe even with enough training to actually
+        move the weights.
+  \item \textbf{Extension to multiple stores}, both to remove CA\_1's
+        hierarchy-level degeneracies (Section~\ref{sec:treescan}) --- which
+        would let the data-driven tree-construction algorithm exercise its
+        full generality --- and to test whether the TreeScan result
+        generalises beyond a single-store subset.
+\end{enumerate}
+
+% ══════════════════════════════════════════════════════════════════════════════
+\bibliographystyle{plain}
+\begin{thebibliography}{9}
+
+\bibitem{makridakis2022m5}
+Makridakis, S., Spiliotis, E., \& Assimakopoulos, V. (2022).
+\textit{M5 accuracy competition: Results, findings and conclusions.}
+International Journal of Forecasting, 38(4), 1346--1364.
+
+\bibitem{wickramasuriya2019mint}
+Wickramasuriya, S. L., Athanasopoulos, G., \& Hyndman, R. J. (2019).
+\textit{Optimal forecast reconciliation using unbiased estimating equations.}
+Journal of the American Statistical Association, 114(526), 804--819.
+
+\bibitem{gu2023mamba}
+Gu, A., \& Dao, T. (2023).
+\textit{Mamba: Linear-time sequence modeling with selective state spaces.}
+International Conference on Learning Representations (ICLR 2024).
+arXiv:2312.00752.
+
+\bibitem{gu2022s4d}
+Gu, A., Gupta, A., Goel, K., \& R\'{e}, C. (2022).
+\textit{On the parameterization and initialization of diagonal state space models.}
+Advances in Neural Information Processing Systems (NeurIPS 2022).
+arXiv:2206.11893.
+
+\bibitem{diebold1995dm}
+Diebold, F. X., \& Mariano, R. S. (1995).
+\textit{Comparing predictive accuracy.}
+Journal of Business \& Economic Statistics, 13(3), 253--263.
+
+\bibitem{chen2016checkpoint}
+Chen, T., Xu, B., Zhang, C., \& Guestrin, C. (2016).
+\textit{Training deep nets with sublinear memory cost.}
+arXiv:1604.06174.
+
+\bibitem{rangapuram2021hiere2e}
+Rangapuram, S. S., Werner, L. D., Benidis, K., Mercado, P., Gasthaus, J.,
+\& Januschowski, T. (2021).
+\textit{End-to-end learning of coherent probabilistic forecasts for
+hierarchical time series.}
+International Conference on Machine Learning (ICML 2021).
+
+\end{thebibliography}
+
+\end{document}

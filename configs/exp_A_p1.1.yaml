@@ -1,0 +1,20 @@
+# Experiment A — Tweedie head, p=1.1 (Poisson-like)
+# Stage-1 only (no reconciliation). Sweep over p to find best p.
+# Run: uv run python scripts/run_mamba_ablation.py --config configs/exp_A_p1.1.yaml
+# (or set env MAMBA_CONFIG=configs/exp_A_p1.1.yaml)
+
+_base: "configs/default.yaml"
+
+loss:
+  type:      "tweedie"
+  tweedie_p: 1.1
+
+# Disable reconciliation for Experiment A
+models:
+  mamba_recon:
+    enabled: false
+
+conditioning:
+  per_series_affine: false
+  embedding_bias:    false
+  film_selectivity:  false
