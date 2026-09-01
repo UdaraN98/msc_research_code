@@ -88,6 +88,8 @@ from m5_baselines.models.mamba_recon import MambaDiffReconModel
 from m5_baselines.models.mamba_treescan import MambaTreeScanModel
 from m5_baselines.models.mamba_recon_feat import MambaReconFeatModel
 from m5_baselines.models.ssm_base import set_seed
+from m5_baselines.provenance import (write_manifest, check_provenance,
+                                     git_sha as _prov_sha, config_hash as _prov_hash)
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s  %(levelname)s  %(message)s')
 log = logging.getLogger(__name__)
@@ -270,7 +272,11 @@ def _deep_merge(base: dict, override: dict) -> dict:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
-    parser.add_argument('--force', action='store_true', help='Ignore all caches and retrain from scratch')
+    parser.add_argument('--force', action='store_true', help='Clear all caches and retrain from scratch')
+    parser.add_argument('--allow-mixed-provenance', action='store_true',
+                        help='Merge cached results produced by a different code state. '
+                             'The resulting table will not be reproducible from any '
+                             'single commit; a loud warning is printed.')
     parser.add_argument('--seed', type=int, default=42, help='Random seed (selects artifacts/seed_{seed}/)')
     parser.add_argument('--artifacts-dir', default='artifacts', help='Base artifacts directory (default: artifacts)')
     parser.add_argument(
@@ -320,10 +326,43 @@ def main():
             extra_variant_names[requested] = variant_name
             log.info(f'  Extra Stage-2 variant requested via --config: {requested} -> {variant_name}')
 
+    # ── Resolved-config banner ───────────────────────────────────────────────
+    # Print what is ACTUALLY active before a multi-hour run. Two flags in this
+    # project have silently failed to reach the model (a dead scan_mode key,
+    # and an allow-list config forwarder that dropped whole sections), each
+    # costing a full run.
+    _mg = config.get('models', {}).get('mamba_global', {})
+    log.info('══ Resolved run configuration ' + '═' * 48)
+    log.info(f'  git SHA           : {_prov_sha()}')
+    log.info(f'  seed              : {args.seed}   force={args.force}   '
+             f'allow_mixed_provenance={args.allow_mixed_provenance}')
+    log.info(f'  config hash       : {_prov_hash(config)}')
+    log.info(f'  stride            : {config.get("train", {}).get("stride", 7)}')
+    log.info(f'  future_covariates : {config.get("future_covariates", {}).get("enabled", False)}')
+    log.info(f'  phase_aligned     : {config.get("inference", {}).get("phase_aligned", False)}')
+    log.info(f'  loss              : {config.get("loss", {}).get("type", "mse")}')
+    log.info(f'  scan_mode         : {_mg.get("scan_mode")}   epochs={_mg.get("epochs")}')
+    log.info('═' * 78)
+
     proc = Path(config['data']['processed_dir'])
     horizon = int(config['forecast']['horizon'])
     art = Path(args.artifacts_dir) / f'seed_{args.seed}'
     art.mkdir(parents=True, exist_ok=True)
+
+    # --force: physically clear the reconciliation caches rather than merely
+    # ignoring them.  Ignoring is not enough — the Phase-3b accumulation step
+    # globs cached forecasts back in, so stale rows from an earlier code state
+    # survive a "forced" run and end up merged into the results table. That is
+    # exactly how the published ablation came to mix outputs written 10 June
+    # with code first committed 14 June.
+    if args.force:
+        stale = sorted(art.glob('mamba_recon_*_forecast*')) + \
+                sorted(art.glob('mamba_recon_*_per_series_rmsse.csv'))
+        for f in stale:
+            f.unlink()
+        log.info(f'--force: cleared {len(stale)} cached reconciliation artefact(s) from {art}')
+        if stale:
+            log.info(f'         e.g. {stale[0].name}')
 
     S_matrix = sparse.load_npz(proc / 'S_matrix.npz')
     with open(proc / 'series_ordering.json') as f:
@@ -478,6 +517,11 @@ def main():
     log.info('──────────────────────────────────────────────────────────────────────')
 
     for method in RECON_METHODS + extra_recon_methods:
+        # Re-seed per variant. Without this the script seeds once and runs
+        # variants in sequence, so each starts from whatever RNG state its
+        # predecessors left — variant ORDER silently affects results, and a
+        # variant's number depends on which variants ran before it.
+        set_seed(args.seed)
         variant_name = _variant_name(method)
         fc_path = art / f'{variant_name}_forecasts.csv'
 
@@ -521,6 +565,8 @@ def main():
             preds = model_v.predict(test_df)
             preds['date'] = pd.to_datetime(preds['date'])
             preds.to_csv(fc_path, index=False)
+            write_manifest(fc_path, seed=args.seed, config=cfg_v,
+                           variant=variant_name, method=method)
 
             elapsed = time.perf_counter() - t0
             runtimes[variant_name] = round(elapsed, 1)
@@ -536,6 +582,7 @@ def main():
     log.info('──────────────────────────────────────────────────────────────────────')
 
     for method in FEAT_RECON_METHODS:
+        set_seed(args.seed)          # see note in the Stage-2 loop above
         variant_name = f'mamba_recon_feat_{method}'
         fc_path = art / f'{variant_name}_forecasts.csv'
 
@@ -567,6 +614,8 @@ def main():
             preds = model_v.predict(test_df)
             preds['date'] = pd.to_datetime(preds['date'])
             preds.to_csv(fc_path, index=False)
+            write_manifest(fc_path, seed=args.seed, config=cfg_v,
+                           variant=variant_name, method=method)
 
             elapsed = time.perf_counter() - t0
             runtimes[variant_name] = round(elapsed, 1)
@@ -584,10 +633,14 @@ def main():
     log.info('\n──────────────────────────────────────────────────────────────────────')
     log.info('Phase 3b: other cached variants (from prior experiment runs)')
     log.info('──────────────────────────────────────────────────────────────────────')
-    for fc_path in sorted(art.glob('mamba_recon_*_forecasts.csv')):
+    accumulated = [fc for fc in sorted(art.glob('mamba_recon_*_forecasts.csv'))
+                   if fc.stem.removesuffix('_forecasts') not in model_preds]
+    # This glob is what carried 10-June forecasts into every later table. Check
+    # provenance BEFORE merging: refuse mixed code states unless asked.
+    if accumulated:
+        check_provenance(accumulated, allow_mixed=args.allow_mixed_provenance)
+    for fc_path in accumulated:
         variant_name = fc_path.stem.removesuffix('_forecasts')
-        if variant_name in model_preds:
-            continue
         log.info(f'  {variant_name}: forecast cache hit (other experiment run)')
         model_preds[variant_name] = pd.read_csv(fc_path, parse_dates=['date'])
         runtimes[variant_name] = None
