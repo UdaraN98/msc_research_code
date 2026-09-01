@@ -55,19 +55,39 @@ def autocast_ctx(device: torch.device, enabled: bool = True):
         yield
 
 
-def try_compile(model: torch.nn.Module, enabled: bool = True) -> torch.nn.Module:
+def try_compile(model: torch.nn.Module, enabled: bool = True,
+                probe_input: 'torch.Tensor | None' = None) -> torch.nn.Module:
     """
     Wrap `model` with torch.compile, falling back inductor -> aot_eager ->
-    eager. Never raises: compilation failures degrade to the eager model
-    rather than crashing training. `enabled=False` (default) returns the
-    model untouched.
+    eager. `enabled=False` (default) returns the model untouched.
+
+    Pass `probe_input` (a representative batch) to force compilation inside
+    the try/except so a failing backend actually falls back. Without it
+    compilation is deferred to the first real forward pass and this function
+    cannot honour its fallback contract.
     """
     if not enabled:
         return model
     for backend in ('inductor', 'aot_eager'):
         try:
-            return torch.compile(model, backend=backend)
+            compiled = torch.compile(model, backend=backend)
+            if probe_input is not None:
+                # torch.compile is LAZY: it returns a wrapper and compiles on
+                # the first forward. Without a probe the try/except here
+                # catches nothing and a backend that cannot build (inductor on
+                # MPS, on this box) crashes the first training batch instead of
+                # falling back -- contradicting this function's contract.
+                with torch.no_grad():
+                    compiled(probe_input)
+            else:
+                logger.warning(
+                    'try_compile called without probe_input: compilation is '
+                    'lazy, so backend failures will surface on the first '
+                    'forward pass rather than falling back here.'
+                )
+            return compiled
         except Exception as e:
-            logger.warning(f'torch.compile backend={backend} failed: {e}; trying next')
+            logger.warning(f'torch.compile backend={backend} failed: '
+                           f'{type(e).__name__}: {str(e)[:120]}; trying next')
     logger.warning('torch.compile failed for all backends; running eager')
     return model

@@ -492,7 +492,11 @@ class SSMGlobalBase(BaseModel):
 
         if self.net is None:
             self.net = self._build_network().to(self.device)
-            self.net = try_compile(self.net, enabled=self.compile_enabled)
+            # Probe with a real batch so a failing backend falls back here
+            # rather than crashing the first training step (compile is lazy).
+            _probe = X[:min(4, X.shape[0])].to(self.device) if len(X) else None
+            self.net = try_compile(self.net, enabled=self.compile_enabled,
+                                   probe_input=_probe)
 
         opt = torch.optim.AdamW(self.net.parameters(), lr=self.lr, weight_decay=1e-4)
         total_epochs = self.epochs + extra_epochs
