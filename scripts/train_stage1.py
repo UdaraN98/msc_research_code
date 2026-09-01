@@ -1,0 +1,194 @@
+"""
+Train a Stage-1 SSM backbone and cache its weights.
+
+Split out from run_mamba_ablation.py so the corrected backbone (Experiment G:
+stride coprime with 7 + known-future covariates) can be trained once, on its
+own, without also running the whole Stage-2 variant sweep.
+
+Usage
+-----
+  uv run python scripts/train_stage1.py --config configs/exp_G_phasefix.yaml \
+      --artifacts-dir artifacts/G --seed 42
+  # quick design validation on a subset:
+  uv run python scripts/train_stage1.py --config configs/exp_G_phasefix.yaml \
+      --artifacts-dir artifacts/G_smoke --n-series 300 --epochs 15
+"""
+import argparse, json, logging, sys, time
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import torch
+import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import hashlib
+import json as _json
+from scipy import sparse
+
+from m5_baselines.models.all_level_forecast import build_all_level_history
+from m5_baselines.models.future_covariates import SOURCE_COLS as FC_SOURCE_COLS
+from m5_baselines.models.mamba_global import MambaGlobalModel
+from m5_baselines.models.ssm_base import set_seed
+from run_mamba_ablation import _save_weights, _deep_merge
+
+
+def distinct_aggregate_series(hist: pd.DataFrame, S, series_order) -> pd.DataFrame:
+    """The aggregate nodes that are not byte-identical to some bottom series.
+
+    In a single-store subset 6,098 of 6,131 aggregate rows duplicate a bottom
+    row (levels 10/11/12 collapse, as do 4/6/8 and 5/7/9), leaving just 11
+    genuinely distinct aggregates: Total, 3 categories, 7 departments.
+    """
+    H, all_ids, dates = build_all_level_history(hist, S, series_order)
+    bottom = set(series_order['bottom'])
+    pos = {s: i for i, s in enumerate(all_ids)}
+    def _h(v):
+        return hashlib.md5(np.ascontiguousarray(v).tobytes()).hexdigest()
+    bot_hashes = {_h(H[pos[b]]) for b in series_order['bottom']}
+    seen, keep = set(), []
+    for i, sid in enumerate(all_ids):
+        if sid in bottom:
+            continue
+        k = _h(H[i])
+        if k in bot_hashes or k in seen:
+            continue
+        seen.add(k)
+        keep.append((sid, i))
+    rows = []
+    for sid, i in keep:
+        rows.append(pd.DataFrame({'id': sid, 'date': dates, 'sales': H[i]}))
+    out = pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
+    log.info(f'Distinct aggregate series: {len(keep)} -> {[k[0] for k in keep]}')
+    return out
+
+
+def oversample_aggregates(agg: pd.DataFrame, factor: int, calendar: pd.DataFrame) -> pd.DataFrame:
+    """Replicate aggregate series under synthetic ids to raise their weight.
+
+    Eleven series among 3,049 is 0.36% of the gradient signal, far too little
+    for the network to learn aggregate dynamics.  Conditioning is off, so ids
+    are only grouping keys and replicating under new ids is a clean way to
+    reweight without touching the loss.
+    """
+    if agg.empty or factor <= 1:
+        reps = [agg]
+    else:
+        reps = []
+        for r in range(factor):
+            d = agg.copy()
+            d['id'] = d['id'] + f'__agg{r}'
+            reps.append(d)
+    out = pd.concat(reps, ignore_index=True)
+    # calendar columns are date-constant, so a single date-keyed lookup serves
+    # every synthetic series
+    return out.merge(calendar, on='date', how='left')
+
+logging.basicConfig(level=logging.INFO, format='%(asctime)s  %(levelname)s  %(message)s')
+log = logging.getLogger(__name__)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--config', default='configs/default.yaml')
+    ap.add_argument('--base-config', default='configs/default.yaml')
+    ap.add_argument('--artifacts-dir', default='artifacts/G')
+    ap.add_argument('--seed', type=int, default=42)
+    ap.add_argument('--n-series', type=int, default=0, help='0 = all series')
+    ap.add_argument('--epochs', type=int, default=0, help='0 = use config value')
+    ap.add_argument('--include-aggregates', action='store_true',
+                    help='train on the distinct aggregate nodes too, so post-hoc '
+                         'reconciliation has in-distribution aggregate base forecasts')
+    ap.add_argument('--aggregate-oversample', type=int, default=31,
+                    help='replication factor for aggregate series (~10%% of windows)')
+    args = ap.parse_args()
+
+    config = yaml.safe_load(open(args.base_config))
+    if args.config != args.base_config:
+        config = _deep_merge(config, yaml.safe_load(open(args.config)))
+    if args.epochs:
+        config['models']['mamba_global']['epochs'] = args.epochs
+
+    set_seed(args.seed)
+    art = Path(args.artifacts_dir); art.mkdir(parents=True, exist_ok=True)
+    proc = Path(config['data']['processed_dir'])
+    horizon = int(config['forecast']['horizon'])
+
+    log.info('Loading features …')
+    f = pd.read_parquet(proc / 'features.parquet')
+    f['date'] = pd.to_datetime(f['date'])
+    mx = int(f['d_int'].max())
+    test_days = list(range(mx - horizon + 1, mx + 1))
+    val_days = list(range(mx - 2 * horizon + 1, mx - horizon + 1))
+
+    if args.n_series:
+        keep = sorted(f['id'].unique())[:args.n_series]
+        f = f[f['id'].isin(keep)]
+        log.info(f'Subset: {len(keep)} series')
+
+    test_df = f[f['d_int'].isin(test_days)].copy()
+    val_df = f[f['d_int'].isin(val_days)].copy()
+    train_df = f[~f['d_int'].isin(test_days + val_days)].copy()
+    log.info(f'Split — train {len(train_df):,} | val {len(val_df):,} | test {len(test_df):,}')
+
+    n_bottom_series = train_df['id'].nunique()
+    if args.include_aggregates:
+        S = sparse.load_npz(proc / 'S_matrix.npz')
+        series_order = _json.load(open(proc / 'series_ordering.json'))
+        agg = distinct_aggregate_series(
+            train_df[['id', 'date', 'sales']], S, series_order)
+        cal_cols = [c for c in FC_SOURCE_COLS if c in train_df.columns]
+        calendar = (train_df[['date'] + cal_cols]
+                    .drop_duplicates(subset='date').reset_index(drop=True))
+        agg = oversample_aggregates(agg, args.aggregate_oversample, calendar)
+        keep_cols = [c for c in train_df.columns if c in agg.columns]
+        train_df = pd.concat([train_df[keep_cols], agg[keep_cols]], ignore_index=True)
+        n_agg = agg['id'].nunique()
+        log.info(f'Aggregates: {n_agg} synthetic series '
+                 f'(x{args.aggregate_oversample}) added to {n_bottom_series:,} bottom '
+                 f'-> {100*n_agg/(n_agg+n_bottom_series):.1f}% of series')
+
+    m = MambaGlobalModel(config)
+    log.info(f'stride={m.stride}  future_covariates={m.future_cov_enabled}  '
+             f'epochs={m.epochs}  phase_aligned={m.phase_aligned_predict}  '
+             f'include_aggregates={args.include_aggregates}')
+
+    t0 = time.time()
+    m.fit(train_df, val_df=val_df)
+    mins = (time.time() - t0) / 60
+    log.info(f'Stage-1 training done in {mins:.1f} min')
+
+    wt = art / 'mamba_global_weights.pt'
+    _save_weights(m, wt)
+
+    log.info('Predicting …')
+    preds = m.predict(test_df)
+    fc_path = art / 'mamba_global_forecasts.csv'
+    preds.to_csv(fc_path, index=False)
+    log.info(f'  Forecasts → {fc_path}  ({len(preds):,} rows, {preds.date.nunique()} dates)')
+
+    # Weekly-phase check: the whole point of this configuration.
+    act = test_df.groupby('date')['sales'].sum().sort_index()
+    fc = preds.groupby('date')['point_forecast'].sum().sort_index()
+    idx = act.index.intersection(fc.index)
+    a, b = act[idx].values, fc[idx].values
+    c0 = float(np.corrcoef(a, b)[0, 1])
+    cb, kb = max(((float(np.corrcoef(a, np.roll(b, k))[0, 1]), k) for k in range(-6, 7)))
+    log.info(f'PHASE CHECK  corr@0={c0:+.3f}  best={cb:+.3f} at shift {kb:+d}  (want shift 0)')
+
+    json.dump({'seed': args.seed, 'stride': m.stride,
+               'include_aggregates': args.include_aggregates,
+               'aggregate_oversample': args.aggregate_oversample if args.include_aggregates else 0,
+               'future_covariates': m.future_cov_enabled,
+               'epochs': m.epochs, 'n_series': int(f['id'].nunique()),
+               'train_minutes': round(mins, 2),
+               'corr_shift0': round(c0, 4), 'best_shift': kb,
+               'corr_best': round(cb, 4)},
+              open(art / 'stage1_summary.json', 'w'), indent=2)
+    log.info(f'Summary → {art / "stage1_summary.json"}')
+
+
+if __name__ == '__main__':
+    main()

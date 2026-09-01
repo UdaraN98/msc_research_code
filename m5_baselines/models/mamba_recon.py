@@ -77,17 +77,16 @@ class MambaDiffReconModel(MambaGlobalModel):
             cfg['scan_mode'] = cfg_recon['scan_mode']
         if 'scan_chunk' in cfg_recon:
             cfg['scan_chunk'] = cfg_recon['scan_chunk']
-        # SSMGlobalBase.__init__ reads loss/conditioning/train from the
-        # TOP LEVEL of config, not from models.mamba_global — forward them
-        # through, or e.g. conditioning.hier_film (Exp F3) silently never
-        # reaches a MambaDiffReconModel/MambaTreeScanModel instance despite
-        # being set correctly in the merged experiment config.
-        super().__init__({
-            'models': {'mamba_global': cfg},
-            'loss': config.get('loss', {}),
-            'conditioning': config.get('conditioning', {}),
-            'train': config.get('train', {}),
-        })
+        # SSMGlobalBase.__init__ reads loss/conditioning/train/inference/... from
+        # the TOP LEVEL of config, not from models.mamba_global.  Forward every
+        # top-level section through rather than an allow-list: an allow-list
+        # silently drops any section added later (conditioning.hier_film hit
+        # exactly this in Exp F3, and inference.phase_aligned would have been
+        # next), and the failure mode is a flag that reads as set but never
+        # reaches the instance.
+        forwarded = {k: v for k, v in config.items() if k != 'models'}
+        forwarded['models'] = {'mamba_global': cfg}
+        super().__init__(forwarded)
 
         self.pre_epochs = int(cfg_recon.get('pre_epochs', self.epochs))
         self.recon_epochs = int(cfg_recon.get('recon_epochs', 10))
@@ -231,6 +230,21 @@ class MambaDiffReconModel(MambaGlobalModel):
             true_arr[i] = vals[:H]
         true_bottom_orig = torch.tensor(true_arr, device=self.device)
 
+        # Stage-2's context is the train tail and its TARGET is the validation
+        # window, so the network needs that window's calendar.  Omitting it
+        # zeroes the covariate head the backbone was trained with, and Stage-2
+        # then tunes the shared weights to compensate for a correction that
+        # reappears at predict() time.
+        self._recon_fut_cov = None
+        if getattr(self, 'future_cov_enabled', False) and self.future_cov_ is not None:
+            vdates = np.sort(pd.to_datetime(val_only['date']).unique())[:H]
+            fc = self.future_cov_.rows_for(np.asarray(vdates))
+            self._recon_fut_cov = (
+                torch.tensor(fc, dtype=torch.float32, device=self.device)
+                .unsqueeze(0).expand(n_bottom, -1, -1)
+            )
+            logger.info(f'  Stage-2 future covariates: {fc.shape}')
+
         if self.recon_method in _LEVEL_STATS_METHODS and hierarchy_levels is None:
             raise ValueError(
                 f'recon_method={self.recon_method} requires hierarchy_levels. '
@@ -265,7 +279,9 @@ class MambaDiffReconModel(MambaGlobalModel):
         # ── λ calibration pass (composite_tweedie only) ──────────────────────
         if is_composite and self.calibrate_lambda:
             self.net.train()
-            pred_n_c = self.net(X_ctx)
+            _fkw = ({'future_cov': self._recon_fut_cov}
+                    if self._recon_fut_cov is not None else {})
+            pred_n_c = self.net(X_ctx, **_fkw)
             true_norm_c = true_bottom_orig / scales_t.unsqueeze(-1).clamp(min=1e-8)
             tw_c = tweedie_nll(pred_n_c, true_norm_c, p=self.tweedie_p)
             mu_c = torch.exp(pred_n_c.clamp(-30, 15)) * scales_t.unsqueeze(-1)
@@ -292,7 +308,9 @@ class MambaDiffReconModel(MambaGlobalModel):
         self.net.train()
         for epoch in range(self.recon_epochs):
             opt.zero_grad()
-            pred_n = self.net(X_ctx)
+            _fkw = ({'future_cov': self._recon_fut_cov}
+                    if self._recon_fut_cov is not None else {})
+            pred_n = self.net(X_ctx, **_fkw)
 
             if is_composite:
                 # Tweedie bottom-level term (normalized scale)

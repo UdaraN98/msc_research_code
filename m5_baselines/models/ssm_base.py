@@ -21,6 +21,7 @@ from abc import abstractmethod
 from .base import BaseModel
 from ..losses import tweedie_nll
 from ..device import setup_device, autocast_ctx, try_compile
+from .future_covariates import FutureCovariates, FUTURE_COV_DIM, SOURCE_COLS as FC_SOURCE_COLS
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +107,30 @@ class SSMGlobalBase(BaseModel):
         self.loss_type  = loss_cfg.get('type', 'mse')
         self.tweedie_p  = float(loss_cfg.get('tweedie_p', 1.3))
 
+        # ── Window stride ─────────────────────────────────────────────────────
+        # STRIDE=7 emits one window per week, so every window's context ends on
+        # the same weekday and the network encodes day-of-week positionally.
+        # A stride coprime with 7 removes that shortcut — but only pair it with
+        # future covariates, which give the model an explicit weekday signal to
+        # use instead.  See PHASE0_FINDINGS.md.
+        train_cfg = config.get('train', {})
+        self.stride = int(train_cfg.get('stride', STRIDE))
+
+        # ── Known-future covariates (default off) ─────────────────────────────
+        fc_cfg = config.get('future_covariates', {})
+        self.future_cov_enabled = bool(fc_cfg.get('enabled', False))
+        self.future_cov_ = None      # FutureCovariates, built in fit()
+
+        # ── Phase-aligned inference (default off: preserves prior behaviour) ──
+        # Training windows are generated at a fixed STRIDE, so every window's
+        # context ends at the same residue mod STRIDE.  With no calendar input
+        # the network encodes day-of-week *positionally*, so an inference
+        # context ending at a different residue rotates the whole weekly
+        # pattern.  When enabled, the context is trimmed to the training
+        # residue; the horizon shrinks by that trim (see predict()).
+        infer_cfg = config.get('inference', {})
+        self.phase_aligned_predict = bool(infer_cfg.get('phase_aligned', False))
+
         # ── Conditioning (all disabled by default) ────────────────────────────
         cond_cfg = config.get('conditioning', {})
         self.cond_per_series = bool(cond_cfg.get('per_series_affine', False))
@@ -152,13 +177,17 @@ class SSMGlobalBase(BaseModel):
         Slide a window of SEQ_LEN over *values* and collect (x, y) pairs.
         Windows whose y is entirely zero are skipped (inactive items).
         """
-        xs, ys = [], []
+        xs, ys, idxs = [], [], []
         for i in range(0, len(values) - SEQ_LEN - horizon + 1, stride):
             y = values[i + SEQ_LEN: i + SEQ_LEN + horizon]
             if y.sum() > 0:
                 xs.append(values[i: i + SEQ_LEN])
                 ys.append(y)
-        return xs, ys
+                idxs.append(i)
+        # idxs are the accepted window starts — needed to line future
+        # covariates up with each window's target days, since the y.sum()>0
+        # filter makes them non-contiguous.
+        return xs, ys, idxs
 
     def _build_feat_matrix(self, grp_sorted: pd.DataFrame, scale: float) -> np.ndarray:
         """
@@ -196,28 +225,41 @@ class SSMGlobalBase(BaseModel):
         """
         all_x, all_y = [], []
         all_idx: list[int] = []  # populated only when conditioning_enabled
+        all_fc: list = []        # populated only when future_cov_enabled
         for uid, grp in combined.groupby('id'):
             grp_s = grp.sort_values('date')
             vals  = grp_s['sales'].values.astype(np.float32)
             scale = self.scales_[uid]
             sidx  = self.series_id_to_idx.get(uid, 0)
 
+            # Calendar rows for this series' own date grid; window w's target
+            # days are cov_s[w + SEQ_LEN : w + SEQ_LEN + horizon].
+            cov_s = (self.future_cov_.rows_for(grp_s['date'].values)
+                     if self.future_cov_enabled else None)
+
             if self.input_mode == 'raw':
-                xs, ys = self._make_sequences(vals / scale, self.horizon)
+                xs, ys, widx = self._make_sequences(
+                    vals / scale, self.horizon, stride=self.stride
+                )
                 all_x.extend(xs)
                 all_y.extend(ys)
                 if self.conditioning_enabled:
                     all_idx.extend([sidx] * len(xs))
+                if cov_s is not None:
+                    all_fc.extend(cov_s[w + SEQ_LEN: w + SEQ_LEN + self.horizon]
+                                  for w in widx)
                 continue
 
             feat_mat = self._build_feat_matrix(grp_s, scale)
-            for i in range(0, len(vals) - SEQ_LEN - self.horizon + 1, STRIDE):
+            for i in range(0, len(vals) - SEQ_LEN - self.horizon + 1, self.stride):
                 y_raw = vals[i + SEQ_LEN: i + SEQ_LEN + self.horizon]
                 if y_raw.sum() > 0:
                     all_x.append(feat_mat[i: i + SEQ_LEN])
                     all_y.append(y_raw / scale)
                     if self.conditioning_enabled:
                         all_idx.append(sidx)
+                    if cov_s is not None:
+                        all_fc.append(cov_s[i + SEQ_LEN: i + SEQ_LEN + self.horizon])
 
         if not all_x:
             raise RuntimeError("No training windows — check data columns / split.")
@@ -232,8 +274,47 @@ class SSMGlobalBase(BaseModel):
             f"  {len(X):,} windows from {combined['id'].nunique()} series "
             f"[input_dim={self.input_dim}, mode={self.input_mode}]"
         )
-        if self.conditioning_enabled:
-            return X, Y, torch.tensor(all_idx, dtype=torch.long)
+        FC = (torch.tensor(np.array(all_fc, dtype=np.float32))
+              if self.future_cov_enabled else None)
+        sidx_t = (torch.tensor(all_idx, dtype=torch.long)
+                  if self.conditioning_enabled else None)
+        return X, Y, sidx_t, FC
+
+    def _build_val_tensors(self, combined: pd.DataFrame, val_df: pd.DataFrame):
+        """One held-out window per series: context = train tail, target = val period.
+
+        The val period is only `horizon` days long, too short to slide a
+        SEQ_LEN window over, so this is the single window the split actually
+        supports — exactly the quantity predict() is later judged on.
+        """
+        if val_df is None or val_df.empty:
+            return None, None
+        val_dates = pd.to_datetime(val_df['date'])
+        first_val = val_dates.min()
+
+        hist = combined[combined['date'] < first_val]
+        tgt = val_df.copy()
+        tgt['date'] = pd.to_datetime(tgt['date'])
+
+        xs, ys = [], []
+        tgt_by_id = {k: v for k, v in tgt.groupby('id')}
+        for uid, grp in hist.groupby('id'):
+            t = tgt_by_id.get(uid)
+            if t is None:
+                continue
+            scale = self.scales_.get(uid, 1.0)
+            h = grp.sort_values('date')['sales'].values.astype(np.float32)
+            if len(h) < SEQ_LEN:
+                h = np.concatenate([np.zeros(SEQ_LEN - len(h), dtype=np.float32), h])
+            y = t.sort_values('date')['sales'].values.astype(np.float32)
+            if len(y) < self.horizon:
+                y = np.concatenate([y, np.zeros(self.horizon - len(y), dtype=np.float32)])
+            xs.append(h[-SEQ_LEN:] / max(scale, 1e-8))
+            ys.append(y[:self.horizon] / max(scale, 1e-8))
+        if not xs:
+            return None, None
+        X = torch.tensor(np.array(xs, dtype=np.float32)).unsqueeze(-1)
+        Y = torch.tensor(np.array(ys, dtype=np.float32))
         return X, Y
 
     # ── fit ───────────────────────────────────────────────────────────────────
@@ -263,11 +344,32 @@ class SSMGlobalBase(BaseModel):
                 self.feature_cols = present
                 needed = needed + present
 
+        if self.future_cov_enabled and self.input_mode == 'features':
+            # predict() anchors the covariate block on the raw-mode context's
+            # last date; the feature-mode context is assembled differently
+            # (it splices test rows in), so the anchor would be wrong.
+            raise NotImplementedError(
+                'future_covariates is currently supported for input_mode="raw" only'
+            )
+        if self.future_cov_enabled:
+            missing = [c for c in FC_SOURCE_COLS if c not in train_df.columns]
+            if missing:
+                raise ValueError(
+                    f'future_covariates.enabled=true but train_df lacks {missing}. '
+                    'Pass the engineered feature frame, not a bare id/date/sales frame.'
+                )
+            needed = needed + [c for c in FC_SOURCE_COLS if c not in needed]
+
         dfs = [train_df[needed]]
         if val_df is not None:
             dfs.append(val_df[needed])
         combined = pd.concat(dfs).sort_values(['id', 'date'])
         combined['date'] = pd.to_datetime(combined['date'])
+
+        if self.future_cov_enabled:
+            self.future_cov_ = FutureCovariates(combined)
+            logger.info(f'Future covariates: {FUTURE_COV_DIM} dims over '
+                        f'{len(self.future_cov_)} dates')
 
         self.history_ = combined[['id', 'date', 'sales']].copy()
         self.scales_  = combined.groupby('id')['sales'].max().clip(lower=1).to_dict()
@@ -296,13 +398,12 @@ class SSMGlobalBase(BaseModel):
             self.state_to_idx       = maps['state_to_idx']
             self.series_to_cat_idxs = maps['series_to_cat_idxs']
 
-        result = self._build_train_tensors(combined)
-        if self.conditioning_enabled:
-            X, Y, sidx = result
-            self._train_loop(X, Y, series_idx=sidx)
-        else:
-            X, Y = result
-            self._train_loop(X, Y)
+        X, Y, sidx, FC = self._build_train_tensors(combined)
+        Xv, Yv = self._build_val_tensors(combined, val_df)
+        if Xv is not None:
+            logger.info(f'  Validation: {Xv.shape[0]:,} held-out windows')
+        self._train_loop(X, Y, series_idx=sidx, future_cov=FC,
+                         val_data=(Xv, Yv) if Xv is not None else None)
 
     def _stage1_loss(self, pred: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
         """MSE (default) or Tweedie NLL depending on self.loss_type."""
@@ -346,6 +447,8 @@ class SSMGlobalBase(BaseModel):
         extra_epochs: int = 0,
         extra_loss_fn=None,
         series_idx: torch.Tensor | None = None,
+        future_cov: torch.Tensor | None = None,
+        val_data: tuple | None = None,
     ):
         """
         Core training loop.  Called from fit() and (optionally) a reconciliation
@@ -357,10 +460,17 @@ class SSMGlobalBase(BaseModel):
         generator = torch.Generator()
         generator.manual_seed(torch.initial_seed() % 2**32)
 
-        if series_idx is not None:
-            dataset = TensorDataset(X, Y, series_idx)
-        else:
-            dataset = TensorDataset(X, Y)
+        # X and Y are always present; series_idx and future_cov are optional and
+        # independent, so assemble positionally and record what was included
+        # rather than branching over every combination.
+        tensors = [X, Y]
+        has_sidx = series_idx is not None
+        has_fcov = future_cov is not None
+        if has_sidx:
+            tensors.append(series_idx)
+        if has_fcov:
+            tensors.append(future_cov)
+        dataset = TensorDataset(*tensors)
 
         loader = DataLoader(
             dataset, batch_size=self.batch_size,
@@ -379,23 +489,20 @@ class SSMGlobalBase(BaseModel):
         for epoch in range(total_epochs):
             epoch_loss = 0.0
             for batch in loader:
-                if series_idx is not None:
-                    bx, by, bidx = batch
-                    bx   = bx.to(self.device)
-                    by   = by.to(self.device)
-                    bidx = bidx.to(self.device)
-                    opt.zero_grad()
-                    with autocast_ctx(self.device, enabled=self.autocast_enabled):
-                        pred = self.net(bx, series_idx=bidx)
-                        loss = self._stage1_loss(pred, by)
-                else:
-                    bx, by = batch
-                    bx = bx.to(self.device)
-                    by = by.to(self.device)
-                    opt.zero_grad()
-                    with autocast_ctx(self.device, enabled=self.autocast_enabled):
-                        pred = self.net(bx)
-                        loss = self._stage1_loss(pred, by)
+                bx = batch[0].to(self.device)
+                by = batch[1].to(self.device)
+                k = 2
+                kw = {}
+                if has_sidx:
+                    kw['series_idx'] = batch[k].to(self.device); k += 1
+                if has_fcov:
+                    kw['future_cov'] = batch[k].to(self.device); k += 1
+                opt.zero_grad()
+                with autocast_ctx(self.device, enabled=self.autocast_enabled):
+                    # kwargs are omitted entirely when unused, so networks that
+                    # do not accept them (e.g. S4) are unaffected.
+                    pred = self.net(bx, **kw)
+                    loss = self._stage1_loss(pred, by)
                 if extra_loss_fn is not None and epoch >= self.epochs:
                     loss = loss + extra_loss_fn()
                 loss.backward()
@@ -403,9 +510,28 @@ class SSMGlobalBase(BaseModel):
                 opt.step()
                 epoch_loss += loss.item()
             scheduler.step()
+
+            # Held-out loss, purely for observability: eval mode, no_grad, and
+            # the model has no stochastic layers, so this consumes no RNG and
+            # leaves training bit-identical to a run without it.  Without it
+            # there is no way to tell convergence from overfitting.
+            val_msg = ''
+            if val_data is not None:
+                Xv, Yv = val_data
+                self.net.eval()
+                with torch.no_grad():
+                    vl, nb = 0.0, 0
+                    for i in range(0, Xv.shape[0], self.batch_size):
+                        bx = Xv[i:i + self.batch_size].to(self.device)
+                        by = Yv[i:i + self.batch_size].to(self.device)
+                        vl += float(self._stage1_loss(self.net(bx), by))
+                        nb += 1
+                self.net.train()
+                val_msg = f" | val={vl/max(nb,1):.5f}"
+
             logger.info(
                 f"  Epoch {epoch+1}/{total_epochs} "
-                f"| loss={epoch_loss/len(loader):.5f} [{self.loss_type}]"
+                f"| loss={epoch_loss/len(loader):.5f} [{self.loss_type}]{val_msg}"
             )
 
         logger.info(f"{self.__class__.__name__} training complete.")
@@ -419,17 +545,46 @@ class SSMGlobalBase(BaseModel):
         test_df['date'] = pd.to_datetime(test_df['date'])
         series_ids = test_df['id'].unique()
 
+        # The covariate table is built in fit() from train+val, so it does not
+        # cover the forecast horizon.  Fold the horizon's calendar in here —
+        # it is deterministic and known in advance, so this is not leakage.
+        if self.future_cov_enabled and self.future_cov_ is not None:
+            have = [c for c in FC_SOURCE_COLS if c in test_df.columns]
+            if len(have) == len(FC_SOURCE_COLS):
+                self.future_cov_ = self.future_cov_.extend(test_df)
+            else:
+                logger.warning(
+                    'future covariates enabled but test_df lacks '
+                    f'{sorted(set(FC_SOURCE_COLS) - set(have))}; '
+                    'horizon calendar cannot be resolved'
+                )
+
         self.net.eval()
         rows = []
         for uid in series_ids:
             scale = self.scales_.get(uid, 1.0)
+            # How many leading horizon slots are consumed by the phase trim.
+            # 0 unless phase_aligned_predict is on (raw mode only).
+            slot_offset = 0
 
+            last_ctx_date = None
             if self.input_mode == 'raw':
-                hist = (
-                    self.history_[self.history_['id'] == uid]
-                    .sort_values('date')['sales']
-                    .values.astype(np.float32)
-                )
+                _h = (self.history_[self.history_['id'] == uid]
+                      .sort_values('date'))
+                hist = _h['sales'].values.astype(np.float32)
+                hist_dates = _h['date'].values
+                if self.phase_aligned_predict:
+                    # Drop trailing days so the context ends at the same residue
+                    # mod STRIDE that every training window ended at.  Computed
+                    # from the TRUE history length, before any zero-padding —
+                    # padding does not move the context's end date, so a short
+                    # series has the same phase as a long one.
+                    slot_offset = (len(hist) - SEQ_LEN) % self.stride
+                    if slot_offset:
+                        hist = hist[:len(hist) - slot_offset]
+                        hist_dates = hist_dates[:len(hist_dates) - slot_offset]
+                if len(hist_dates):
+                    last_ctx_date = pd.Timestamp(hist_dates[-1])
                 if len(hist) < SEQ_LEN:
                     hist = np.concatenate([np.zeros(SEQ_LEN - len(hist), dtype=np.float32), hist])
                 ctx = (hist[-SEQ_LEN:] / scale).reshape(1, SEQ_LEN, 1)
@@ -466,22 +621,47 @@ class SSMGlobalBase(BaseModel):
 
             xt = torch.tensor(ctx).to(self.device)
 
+            # Slot j predicts (context_end + 1 + j) days, so the covariate block
+            # is anchored on the context's own last date — which the phase trim
+            # may have moved back — not on the first test date.
+            fut_t = None
+            if self.future_cov_enabled and self.future_cov_ is not None:
+                if last_ctx_date is None:
+                    logger.warning(
+                        'future covariates enabled but no context dates for '
+                        f'{uid}; predicting without them'
+                    )
+                else:
+                    fut_dates = pd.date_range(
+                        last_ctx_date + pd.Timedelta(days=1), periods=self.horizon
+                    )
+                    fut = self.future_cov_.rows_for(fut_dates.values)
+                    fut_t = torch.tensor(
+                        fut.reshape(1, self.horizon, -1)
+                    ).to(self.device)
+
             with torch.no_grad():
+                kw = {}
                 if self.conditioning_enabled and uid in self.series_id_to_idx:
-                    sidx_t = torch.tensor(
+                    kw['series_idx'] = torch.tensor(
                         [self.series_id_to_idx[uid]], dtype=torch.long, device=self.device
                     )
-                    pred_scaled = self.net(xt, series_idx=sidx_t).cpu().numpy().flatten()
-                else:
-                    pred_scaled = self.net(xt).cpu().numpy().flatten()
+                if fut_t is not None:
+                    kw['future_cov'] = fut_t
+                pred_scaled = self.net(xt, **kw).cpu().numpy().flatten()
 
             if self.loss_type == 'tweedie':
                 forecast = np.exp(np.clip(pred_scaled, -30.0, 15.0)) * scale
             else:
                 forecast = np.clip(pred_scaled * scale, 0.0, None)
             dates = sorted(test_df[test_df['id'] == uid]['date'].unique())
-            for i, d in enumerate(dates[:self.horizon]):
-                f = float(forecast[i]) if i < len(forecast) else 0.0
+            # Slot j predicts the day at (context_end + j).  A phase trim moves
+            # context_end back by slot_offset days, so test day i is slot
+            # (i + slot_offset) and the last slot_offset days fall off the end.
+            n_usable = self.horizon - slot_offset
+            for i, d in enumerate(dates[:n_usable]):
+                j = i + slot_offset
+                f = float(forecast[j]) if j < len(forecast) else 0.0
                 rows.append({'series_id': uid, 'date': d, 'point_forecast': f,
                              'lower': f, 'upper': f})
 
