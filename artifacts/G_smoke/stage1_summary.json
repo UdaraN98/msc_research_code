@@ -1,0 +1,11 @@
+{
+  "seed": 42,
+  "stride": 5,
+  "future_covariates": true,
+  "epochs": 15,
+  "n_series": 400,
+  "train_minutes": 25.64,
+  "corr_shift0": 0.4726,
+  "best_shift": -1,
+  "corr_best": 0.515
+}

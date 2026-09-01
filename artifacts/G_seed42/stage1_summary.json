@@ -1,0 +1,13 @@
+{
+  "seed": 42,
+  "stride": 5,
+  "include_aggregates": true,
+  "aggregate_oversample": 25,
+  "future_covariates": true,
+  "epochs": 30,
+  "n_series": 3045,
+  "train_minutes": 429.04,
+  "corr_shift0": 0.9215,
+  "best_shift": 0,
+  "corr_best": 0.9215
+}
