@@ -23,7 +23,8 @@ echo "$(date '+%F %T')  TASK1 REGEN START  sha=$SHA" | tee -a "$LOG"
 for SEED in 42 1 7; do
   echo "$(date '+%F %T')  === seed ${SEED} ===" | tee -a "$LOG"
   if uv run python scripts/run_mamba_ablation.py \
-        --seed "$SEED" --force --artifacts-dir artifacts/regen >>"$LOG" 2>&1; then
+        --seed "$SEED" --force --config configs/task1_regen.yaml \
+        --artifacts-dir artifacts/regen >>"$LOG" 2>&1; then
     echo "$(date '+%F %T')  seed ${SEED}: OK" | tee -a "$LOG"
   else
     echo "$(date '+%F %T')  seed ${SEED}: FAILED (rc=$?)" | tee -a "$LOG"

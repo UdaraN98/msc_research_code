@@ -1,0 +1,28 @@
+# Task 1 item 3 — regeneration of the Part I ablation.
+#
+# Overrides configs/default.yaml ONLY in epoch count. Everything else stays at
+# the original experiment's settings (stride 7, no covariates), because the
+# point is a trustworthy record of what that experiment shows, not a better
+# number.
+#
+# Why 10 rather than 30: with per-epoch validation loss (added after the
+# original run) the 30-epoch schedule is visibly unnecessary on this config.
+# Measured over the first 13 epochs of the aborted 30-epoch run:
+#
+#     epoch  1  train 0.02030  val 0.02067
+#     epoch  8  train 0.01919  val 0.02030   <- val effectively bottoms out
+#     epoch 13  train 0.01912  val 0.02028
+#
+# Training loss falls 5.8% while validation improves 1.9% and then oscillates
+# in the range 0.0203-0.0207, i.e. noise rather than learning. Epochs 9-30
+# would buy nothing measurable and cost ~2/3 of the run.
+#
+# CAVEAT: the regenerated table is therefore NOT numerically comparable to the
+# published 30-epoch figures. It is internally consistent and reproducible from
+# one commit, which is what Task 1 asks for; the published numbers are not
+# reproducible at any epoch count, since they predate their own code.
+models:
+  mamba_global:
+    epochs: 10
+  mamba_feat:
+    epochs: 10
