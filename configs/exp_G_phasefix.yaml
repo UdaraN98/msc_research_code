@@ -1,0 +1,40 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Experiment G — phase fix: stride coprime with 7 + known-future covariates
+#
+# Overrides configs/default.yaml.  Two changes that MUST land together:
+#
+#   train.stride: 5           breaks the weekly phase lock (gcd(5,7)=1, so
+#                             training windows cover all seven weekday phases)
+#   future_covariates: on     gives the network an explicit day-of-week signal
+#                             to replace the positional one it loses
+#
+# Changing stride alone would make things worse: the model currently captures
+# weekly seasonality strongly (corr 0.93 once correctly aligned) purely from
+# window position.  Randomising the phase without supplying calendar input
+# removes its only day-of-week channel and it collapses to a flat weekly
+# profile.  See PHASE0_FINDINGS.md.
+#
+# Note inference.phase_aligned stays FALSE here: with covariates supplying the
+# weekday explicitly the network no longer depends on context alignment, so the
+# Phase-0 trim (and its 2-day horizon cost) is unnecessary.
+# ─────────────────────────────────────────────────────────────────────────────
+
+train:
+  autocast: false
+  compile:  false
+  stride:   5
+
+models:
+  mamba_global:
+    # Seed 42 ran 30 epochs and was flat from ~epoch 15 (loss 0.01698 at
+    # epochs 28/29/30), so roughly half of its 7.15 h bought nothing
+    # measurable. 15 epochs reaches the same plateau at half the cost.
+    # Caveat: the training loop has no validation metric, so this is inferred
+    # from training loss alone.
+    epochs: 15
+
+future_covariates:
+  enabled: true
+
+inference:
+  phase_aligned: false

@@ -105,6 +105,7 @@ class MambaTreeScanModel(MambaDiffReconModel):
             .reindex(index=bottom_ids)
             .fillna(0.0)
         )
+        window_dates = pivot.columns.to_numpy()      # date axis of all_mat
         bottom_mat = pivot.values.astype(np.float64)
         all_mat = S_matrix.dot(bottom_mat).astype(np.float32)   # (n_all, n_days)
         n_days = all_mat.shape[1]
@@ -152,24 +153,43 @@ class MambaTreeScanModel(MambaDiffReconModel):
         denom_sq = level_stats['denominators_sq']
 
         scale_t = torch.tensor(agg_scale, device=self.device).unsqueeze(-1)  # (n_all, 1)
-        ctx_list, tgt_list = [], []
+        use_fcov = (getattr(self, 'future_cov_enabled', False)
+                    and self.future_cov_ is not None)
+        n_all_nodes = all_mat.shape[0]
+
+        ctx_list, tgt_list, fcov_list = [], [], []
         for start in starts:
             ctx = all_mat[:, start:start + SEQ_LEN] / agg_scale[:, None]          # (n_all, SEQ_LEN)
             tgt = all_mat[:, start + SEQ_LEN:start + SEQ_LEN + H]                 # (n_all, H), original scale
             ctx_list.append(torch.tensor(ctx, device=self.device).unsqueeze(-1))  # (n_all, SEQ_LEN, 1)
             tgt_list.append(torch.tensor(tgt, device=self.device))                # (n_all, H)
+            if use_fcov:
+                # Each sampled window has its own target span, so its calendar
+                # differs; a single shared block would be wrong for all but one.
+                tdates = window_dates[start + SEQ_LEN:start + SEQ_LEN + H]
+                fc = self.future_cov_.rows_for(np.asarray(tdates))
+                fcov_list.append(
+                    torch.tensor(fc, dtype=torch.float32, device=self.device)
+                    .unsqueeze(0).expand(n_all_nodes, -1, -1)
+                )
+            else:
+                fcov_list.append(None)
+        if use_fcov:
+            logger.info(f'  Stage-T future covariates: {len(fcov_list)} windows')
 
         opt = torch.optim.AdamW(self.net.parameters(), lr=self.treescan_lr, weight_decay=1e-4)
         self.net.train()
         for epoch in range(self.treescan_epochs):
             epoch_loss = 0.0
-            for ctx, true_all in zip(ctx_list, tgt_list):
+            for ctx, true_all, fcov in zip(ctx_list, tgt_list, fcov_list):
                 opt.zero_grad()
                 # Recomputed every step (not hoisted out of the loop): it depends
                 # on level_emb's CURRENT weights, which opt.step() updates each
                 # iteration — a stale cached tensor would detach it from the graph.
                 external_s = self.net.level_emb(level_idx_t) if use_hier_film else None
-                pred_n = self.net(ctx, apply_treescan=True, external_s=external_s)  # (n_all, H), normalised
+                _fkw = {'future_cov': fcov} if fcov is not None else {}
+                pred_n = self.net(ctx, apply_treescan=True, external_s=external_s,
+                                  **_fkw)                       # (n_all, H), normalised
                 pred_all = pred_n * scale_t                    # original scale
 
                 loss = pred_all.new_zeros(())

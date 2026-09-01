@@ -124,6 +124,13 @@ def _copy_model_state(src, dst):
     dst.scales_ = dict(src.scales_)
     dst.history_ = src.history_.copy() if src.history_ is not None else None
 
+    # The covariate table is built in fit() and is not part of net/scales, so
+    # without this a Stage-2 model silently runs with future_cov_=None while
+    # its weights were trained expecting covariates.
+    if getattr(src, 'future_cov_enabled', False):
+        dst.future_cov_enabled = True
+        dst.future_cov_ = src.future_cov_
+
     if src.input_mode == 'features':
         dst.input_mode = src.input_mode
         dst.feature_cols = list(src.feature_cols)

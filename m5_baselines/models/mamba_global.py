@@ -38,6 +38,7 @@ import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
 
 from .ssm_base import SSMGlobalBase
+from .future_covariates import FUTURE_COV_DIM
 from ..mps_selective_scan import selective_scan, selective_scan_chunked
 
 logger = logging.getLogger(__name__)
@@ -318,6 +319,8 @@ class MambaNet(nn.Module):
         treescan_rounds: int = 1,
         # ── Hierarchy-level FiLM (Exp F3; disabled unless n_levels > 0) ────────
         hier_film: bool = False, n_levels: int = 0,
+        # ── Known-future covariates (disabled unless future_cov_dim > 0) ──────
+        future_cov_dim: int = 0,
     ):
         super().__init__()
         self.input_proj = nn.Linear(input_dim, d_model)
@@ -337,6 +340,21 @@ class MambaNet(nn.Module):
         ])
         self.norm = nn.LayerNorm(d_model)
         self.head = nn.Linear(d_model, horizon)
+
+        # Known-future covariates: an additive, per-horizon-step correction on
+        # top of the base head.  The context vector is broadcast across the
+        # horizon and concatenated with that step's calendar row, so the
+        # correction can interact with the series' own state rather than being
+        # a fixed global weekday offset.  Zero-initialised, so a network built
+        # with future_cov_dim > 0 is bit-identical to one without until it
+        # trains — the same identity-at-init discipline as TreeScan/FiLM.
+        self.future_cov_dim = future_cov_dim
+        if future_cov_dim > 0:
+            self.future_head = nn.Linear(d_model + future_cov_dim, 1)
+            nn.init.zeros_(self.future_head.weight)
+            nn.init.zeros_(self.future_head.bias)
+        else:
+            self.future_head = None
 
         # ── Per-series affine ─────────────────────────────────────────────────
         if per_series_affine and n_series > 0:
@@ -415,6 +433,7 @@ class MambaNet(nn.Module):
     def forward(
         self, x: torch.Tensor, series_idx: torch.Tensor | None = None,
         apply_treescan: bool = False, external_s: torch.Tensor | None = None,
+        future_cov: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """
         x              : (B, L, input_dim)
@@ -464,6 +483,16 @@ class MambaNet(nn.Module):
         x = self.norm(x)
         x = x[:, -1, :]                 # last-step representation
         z = self.head(x)                # (B, horizon)
+
+        # Known-future covariates: (B, horizon, future_cov_dim) calendar rows
+        # for the forecast days.  Skipped entirely when absent, so the default
+        # path is unchanged.
+        if self.future_head is not None and future_cov is not None:
+            H = z.shape[1]
+            ctx = x.unsqueeze(1).expand(-1, H, -1)           # (B, H, d_model)
+            z = z + self.future_head(
+                torch.cat([ctx, future_cov], dim=-1)
+            ).squeeze(-1)                                     # (B, H)
 
         # Per-series affine: conditioned scale+bias on z
         if self.affine is not None and series_idx is not None:
@@ -567,9 +596,14 @@ class MambaGlobalModel(SSMGlobalBase):
                 hier_film_kwargs['emb_dim'] = self.cond_emb_dim
             logger.info(f"  Hierarchy FiLM: enabled, n_levels={self.n_hierarchy_levels}")
 
+        fcov_kwargs: dict = {}
+        if self.future_cov_enabled:
+            fcov_kwargs = dict(future_cov_dim=FUTURE_COV_DIM)
+            logger.info(f"  Future covariates: enabled, dim={FUTURE_COV_DIM}")
+
         return MambaNet(
             self.d_model, self.d_state, self.d_conv,
             self.expand, self.n_layers, self.horizon,
             input_dim=self.input_dim, scan_mode=self.scan_mode, scan_chunk=self.scan_chunk,
-            **cond_kwargs, **treescan_kwargs, **hier_film_kwargs,
+            **cond_kwargs, **treescan_kwargs, **hier_film_kwargs, **fcov_kwargs,
         )

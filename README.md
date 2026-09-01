@@ -466,6 +466,34 @@ every fixed Stage-2 baseline.
 
 ### Phase 4 — Summary
 
+> ## ⚠️ SUPERSEDED — read `PHASE0_FINDINGS.md` and `STAGE1_RESULTS.md` first
+>
+> Every SSM number below this line was produced with a **weekly-phase bug**.
+> `STRIDE = 7` emitted one training window per week, so every window's context
+> ended on the same weekday; with no calendar features the network encoded
+> day-of-week *positionally*, and inference — whose context ends at a different
+> residue — rotated the entire weekly pattern by exactly 2 days.
+>
+> Consequences for everything below:
+>
+> * `mamba_global` goes from **1.2821 → 0.4896** once the phase is fixed and
+>   horizon-aligned calendar covariates are supplied (DM p ≈ 0). That is
+>   **parity with LightGBM** (0.4946, DM p = 0.12), reached with raw sales plus
+>   15 calendar covariates instead of 48 engineered features.
+> * The Stage-2 reconciliation losses were substantially **compensating for the
+>   bug**. On a corrected backbone they make things *worse*: `projection_ols`
+>   0.87176, `levelwise` 0.87449, `wrmsse` 0.88663 — all far above the 0.4896
+>   they started from.
+> * The "F2 TreeScan is a new overall best at 0.851" claim below does **not**
+>   survive: a plain `mamba_global` with the phase fixed scores 0.4896 and uses
+>   no reconciliation at all.
+> * The seven-loss ablation ranked losses that mostly collapse to the same
+>   Stage-2 attractor (~0.87-0.89) regardless of Stage-1 quality, so those
+>   rankings were largely noise around a fixed point set by the procedure.
+>
+> The tables below are retained as the record of what was run, not as current
+> results.
+
 **Master results table — every model trained, all reporting periods.**
 WRMSSE is CA_1 subset, h=28, dollar-sales-weighted, lower is better.
 "Multi-seed" = mean ± std over seeds {1, 7, 42} where that check was run;
