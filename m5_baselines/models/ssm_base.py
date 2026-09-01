@@ -303,17 +303,30 @@ class SSMGlobalBase(BaseModel):
             if t is None:
                 continue
             scale = self.scales_.get(uid, 1.0)
-            h = grp.sort_values('date')['sales'].values.astype(np.float32)
-            if len(h) < SEQ_LEN:
-                h = np.concatenate([np.zeros(SEQ_LEN - len(h), dtype=np.float32), h])
+            grp_s = grp.sort_values('date')
             y = t.sort_values('date')['sales'].values.astype(np.float32)
             if len(y) < self.horizon:
                 y = np.concatenate([y, np.zeros(self.horizon - len(y), dtype=np.float32)])
-            xs.append(h[-SEQ_LEN:] / max(scale, 1e-8))
+
+            # The context must have the SAME input_dim the network was built
+            # with. Building raw 1-dim context here while the network expects
+            # 23 feature dims crashes only when a feature-mode model trains
+            # from scratch — which cached weights had been hiding.
+            if self.input_mode == 'features':
+                fm = self._build_feat_matrix(grp_s, scale)
+                if len(fm) < SEQ_LEN:
+                    pad = np.zeros((SEQ_LEN - len(fm), fm.shape[1]), dtype=np.float32)
+                    fm = np.concatenate([pad, fm], axis=0)
+                xs.append(fm[-SEQ_LEN:])
+            else:
+                h = grp_s['sales'].values.astype(np.float32)
+                if len(h) < SEQ_LEN:
+                    h = np.concatenate([np.zeros(SEQ_LEN - len(h), dtype=np.float32), h])
+                xs.append((h[-SEQ_LEN:] / max(scale, 1e-8))[:, None])
             ys.append(y[:self.horizon] / max(scale, 1e-8))
         if not xs:
             return None, None
-        X = torch.tensor(np.array(xs, dtype=np.float32)).unsqueeze(-1)
+        X = torch.tensor(np.array(xs, dtype=np.float32))     # (N, SEQ_LEN, input_dim)
         Y = torch.tensor(np.array(ys, dtype=np.float32))
         return X, Y
 

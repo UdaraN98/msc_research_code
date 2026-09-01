@@ -239,18 +239,29 @@ def _run_dm_tests(model_preds: dict, test_bottom: pd.DataFrame) -> list:
 
 def _ensure_base_weights(model, wt_path: Path, fc_path: Path, train_fn, force: bool) -> bool:
     """
-    Train or load a base model, ensuring weights are in memory.
+    Is this base model safe for dependent variants to build on?
 
-    Returns True if model is ready (net set), False on failure.
+    Readiness requires BOTH a net in memory AND weights persisted to disk.
+    Checking `model.net is not None` alone is not enough: fit() builds the net
+    before training, so a run that crashes mid-training leaves a populated
+    `net` holding partially-trained weights that were never saved. Dependent
+    variants then proceed on it and produce plausible-looking numbers with
+    nothing in the results table indicating the base model failed.
+
+    Observed for real: mamba_feat crashed in its validation pass after one
+    epoch, wrote no weights, and all three mamba_recon_feat_* variants ran on
+    the half-trained net regardless.
     """
-    if model.net is not None:
-        return True
-    if not force and wt_path.exists():
-        try:
-            return True
-        except Exception:
-            return False
-    return False
+    if model.net is None:
+        return False
+    if not wt_path.exists():
+        log.error(
+            f'  {wt_path.name} missing though a net is in memory — base model '
+            'training did not complete. Refusing to run dependent variants on '
+            'partially-trained weights.'
+        )
+        return False
+    return True
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -420,6 +431,11 @@ def main():
             preds = mamba_global.predict(test_df)
             preds['date'] = pd.to_datetime(preds['date'])
             preds.to_csv(global_fc_path, index=False)
+            write_manifest(global_fc_path, seed=args.seed, config=config,
+                           variant='mamba_global', stage='stage1')
+            if global_wt_path.exists():
+                write_manifest(global_wt_path, seed=args.seed, config=config,
+                               variant='mamba_global', stage='stage1-weights')
 
             elapsed = time.perf_counter() - t0
             runtimes['mamba_global'] = round(elapsed, 1)
@@ -480,6 +496,11 @@ def main():
             preds = mamba_feat.predict(test_df)
             preds['date'] = pd.to_datetime(preds['date'])
             preds.to_csv(feat_fc_path, index=False)
+            write_manifest(feat_fc_path, seed=args.seed, config=config,
+                           variant='mamba_feat', stage='stage1')
+            if feat_wt_path.exists():
+                write_manifest(feat_wt_path, seed=args.seed, config=config,
+                               variant='mamba_feat', stage='stage1-weights')
 
             elapsed = time.perf_counter() - t0
             runtimes['mamba_feat'] = round(elapsed, 1)

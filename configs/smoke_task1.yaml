@@ -1,0 +1,11 @@
+# Pre-flight for Task 1's regeneration run. Tiny budgets — verifies the
+# --force / manifest / per-variant-seed machinery end to end, NOT any result.
+models:
+  mamba_global:
+    epochs: 1
+  mamba_feat:
+    epochs: 1
+  mamba_recon:
+    recon_epochs: 1
+  mamba_recon_feat:
+    recon_epochs: 1

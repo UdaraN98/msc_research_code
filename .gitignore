@@ -24,3 +24,8 @@ events.*
 *.parquet
 *.csv
 *.pt
+
+# Provenance manifests travel with the artefacts they describe, and those are
+# ignored above. Tracking manifests would also dirty the tree after every run,
+# so the NEXT run would record a "-dirty" SHA and fail its own provenance check.
+*.manifest.json
