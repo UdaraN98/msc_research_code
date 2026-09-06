@@ -1045,6 +1045,98 @@ regression tests for phase alignment (8), known-future covariates including the
 horizon-span bug and the Stage-2 hand-off (12), post-hoc reconciliation (18),
 and the MPS/torch reconciliation backend (23).
 
+
+\section{Reproducibility Work Package (in progress)}
+
+The provenance failure in the previous section cannot be fixed by
+reinterpreting the old numbers, so the ablation is being regenerated from a
+cleared cache under a single commit. The machinery is in place and verified;
+the run itself is not yet complete.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\begin{tabular}{llp{7.2cm}}
+\toprule
+\textbf{Item} & \textbf{Status} & \textbf{Evidence} \\
+\midrule
+Clear caches on \texttt{-{}-force} & Done & 14/14 cleared. Ignoring caches was
+insufficient: the accumulation step globs them back in, so stale rows survived
+a ``forced'' run. \\
+Re-seed per variant & Done & The script seeded once and ran variants in
+sequence, so variant \emph{order} silently affected results. \\
+Provenance manifests + loader guard & Done & Refuses a planted foreign-SHA
+artefact, naming SHA, file and remedy; \texttt{-{}-allow-mixed-provenance}
+overrides with a loud warning. \\
+Aliased-loss test on the real $d^2$ & Done & $1.28285 = 1.28285$ to 5\,dp. \\
+Regenerate seeds 42, 1, 7 & \textbf{Blocked} & See below. \\
+\bottomrule
+\end{tabular}
+\caption{Task~1 progress. Unit tests grew from 130 to 159.}
+\end{table}
+
+\subsection{Three further defects, none visible to unit tests}
+
+Each required the full \texttt{config $\to$ train $\to$ predict} path:
+
+\begin{enumerate}[leftmargin=*]
+  \item The validation pass built raw one-dimensional context regardless of
+        input mode, so any feature-mode model training from scratch crashed
+        immediately. Hidden because \texttt{mamba\_feat} always loaded cached
+        weights; only \texttt{-{}-force} trains it fresh.
+  \item A base model reported itself \emph{ready} whenever its network object
+        existed. Since \texttt{fit()} builds the network before training, a run
+        that crashed mid-training fed three dependent variants a half-trained
+        model that had never been saved --- and their numbers entered the results
+        table looking entirely normal.
+  \item \texttt{try\_compile} could not honour its own fallback contract:
+        \texttt{torch.compile} is lazy, so backend failures surface on the first
+        forward pass rather than where the exception was being caught.
+\end{enumerate}
+
+\subsection{No performance headroom on this hardware}
+
+Measured at training shapes ($B{=}256$, $L{=}56$, sequential scan):
+
+\begin{center}
+\footnotesize
+\begin{tabular}{lrr}
+\toprule
+& \textbf{ms/step} & \textbf{speed-up} \\
+\midrule
+baseline                & 275.2 & --- \\
++ mixed precision       & 273.0 & 1.01$\times$ (noise) \\
++ \texttt{torch.compile} & \multicolumn{2}{l}{InductorError --- fails to build} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent
+This contradicts Part~II's Phase~0 report, which records \texttt{torch.compile}
+recovering the parallel-scan gap (68.3\,ms $\to$ 22.2\,ms). That is not
+reproducible on this build: inductor cannot compile Metal kernels at all here.
+
+\subsection{Why the regeneration is blocked}
+
+To keep the run affordable I reduced Stage~1 from 30 epochs to 10, justified by
+its validation curve: training loss fell 5.8\% while validation improved 1.9\%
+and then oscillated within noise. That reasoning was correct about Stage~1 and
+wrong about the run. Stage~2 fine-tunes full-batch at $\text{lr} \times 0.1$ on
+top of those weights, and a less-converged backbone makes that step diverge.
+\textbf{Four of ten variants produced entirely NaN forecasts}
+(\texttt{levelwise\_wls}, \texttt{sharq\_inspired}, \texttt{feat\_wrmsse},
+\texttt{feat\_levelwise}).
+
+The evidence is unambiguous. \texttt{levelwise\_wls} opens at loss 21.4 where
+\texttt{wrmsse} --- the algebraically identical objective --- opens at 2.09, then
+goes NaN at epoch~2. On 30-epoch weights the two are byte-identical. So the
+ablation requires a Stage~1 budget sufficient for Stage~2 stability: 30 epochs
+works, 10 does not, and the threshold between them is unknown.
+
+This is a constraint on every future experiment that trains a cheaper backbone,
+and it is documented nowhere in the existing work. Stage~1's own validation
+curve gives no warning --- it plateaus by epoch~8 and looks fully converged.
+
 % ══════════════════════════════════════════════════════════════════════════════
 \section{Future Directions}
 
@@ -1058,10 +1150,15 @@ TreeScan being the leading result.
         \texttt{artifacts/seed\_*/mamba\_recon\_*\_forecasts.csv} and re-run with
         \texttt{--force} so every row comes from one code state. Until this is
         done the ablation chapter cannot go into the thesis in any form.
-        Roughly 3--4 hours per seed. While doing so, add a per-variant
-        \texttt{set\_seed} call: \texttt{run\_mamba\_ablation.py} currently seeds
-        once and runs variants in sequence, so each starts from whatever RNG
-        state its predecessors left.
+        The machinery for this is now built and verified (see the previous
+        section); what remains is the run itself, at a Stage~1 budget high
+        enough for Stage~2 to remain stable. Measured cost is
+        \textbf{$\approx$10.5\,h per seed at 30 epochs} --- higher than first
+        estimated, because \texttt{-{}-force} retrains \emph{two} Stage~1 models
+        per seed (\texttt{mamba\_global} and \texttt{mamba\_feat}, the latter
+        required by the three \texttt{mamba\_recon\_feat\_*} variants).
+        Establishing the minimum stable budget between 10 and 30 epochs would
+        cut this materially and is worth doing first.
 \end{enumerate}
 
 \subsection*{High value, low cost}
