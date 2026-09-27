@@ -141,6 +141,26 @@ def _copy_model_state(src, dst):
         dst.feat_history_ = src.feat_history_.copy() if src.feat_history_ is not None else None
 
 
+def _assert_forecasts_usable(preds: pd.DataFrame, variant: str) -> None:
+    """Refuse to cache a forecast frame that is wholly or mostly NaN.
+
+    An all-NaN CSV is indistinguishable from missing data downstream: the
+    accumulation step globs it back in, WRMSSE reports a blank, and the row
+    still appears in the results table. Four of ten variants entered the table
+    that way in the first regeneration attempt.
+    """
+    col = 'point_forecast'
+    if col not in preds.columns:
+        raise RuntimeError(f'{variant}: forecast frame has no {col} column')
+    nan_frac = float(preds[col].isna().mean())
+    if nan_frac > 0:
+        raise RuntimeError(
+            f'{variant}: {nan_frac:.1%} of {col} values are NaN '
+            f'({preds[col].isna().sum():,}/{len(preds):,} rows). Refusing to write '
+            'the cache -- a NaN forecast scores as missing data, not as a failure.'
+        )
+
+
 def _save_weights(model, path: Path):
     torch.save({
         'state_dict': model.net.state_dict(),
@@ -301,6 +321,21 @@ def main():
              'Only keys present in the experiment file are overridden; everything else '
              'inherits the default. Example: configs/exp_A_p1.3.yaml',
     )
+    parser.add_argument(
+        '--only', default=None, metavar='VARIANT',
+        help='Run exactly one Stage-2 variant, then exit before accumulation and '
+             'scoring. Raw-arm method name (e.g. levelwise_wls) or feat:METHOD for '
+             'the feature arm (e.g. feat:wrmsse). Intended for per-variant process '
+             'isolation: re-seeding cannot reset allocator or library state, so a '
+             'variant run after nine others is not running under the same conditions '
+             'as the first. One interpreter per variant makes each row independent of '
+             'the order it was produced in.',
+    )
+    parser.add_argument(
+        '--stage1-only', action='store_true',
+        help='Train/predict the Stage-1 base models (mamba_global, mamba_feat), then '
+             'exit before Stage 2. Pairs with --only for the isolated flow.',
+    )
     args = parser.parse_args()
 
     set_seed(args.seed)
@@ -336,6 +371,23 @@ def main():
             variant_name = f'mamba_recon_{requested}' + (f'_{suffix}' if suffix else '')
             extra_variant_names[requested] = variant_name
             log.info(f'  Extra Stage-2 variant requested via --config: {requested} -> {variant_name}')
+
+    # Resolved before the Stage-1 phases so they can tell which base model this
+    # invocation actually needs: a feature-arm variant must never trigger a
+    # mamba_global retrain (1.5 h) it has no use for, and vice versa.
+    only_raw, only_feat = None, None
+    if args.only:
+        if args.only.startswith('feat:'):
+            only_feat = args.only.split(':', 1)[1]
+            if only_feat not in FEAT_RECON_METHODS:
+                raise SystemExit(f'--only feat:{only_feat!r} unknown; '
+                                 f'feature arm supports {FEAT_RECON_METHODS}')
+        else:
+            only_raw = args.only
+            allowed = RECON_METHODS + extra_recon_methods
+            if only_raw not in allowed:
+                raise SystemExit(f'--only {only_raw!r} unknown; raw arm supports {allowed}')
+        log.info(f'--only: restricted to {args.only}')
 
     # ── Resolved-config banner ───────────────────────────────────────────────
     # Print what is ACTUALLY active before a multi-hour run. Two flags in this
@@ -430,6 +482,7 @@ def main():
 
             preds = mamba_global.predict(test_df)
             preds['date'] = pd.to_datetime(preds['date'])
+            _assert_forecasts_usable(preds, 'mamba_global')
             preds.to_csv(global_fc_path, index=False)
             write_manifest(global_fc_path, seed=args.seed, config=config,
                            variant='mamba_global', stage='stage1')
@@ -450,7 +503,8 @@ def main():
 
     recon_variants_missing = [
         m for m in RECON_METHODS + extra_recon_methods
-        if args.force or not (art / f'{_variant_name(m)}_forecasts.csv').exists()
+        if (only_feat is None and (only_raw is None or m == only_raw))
+        and (args.force or not (art / f'{_variant_name(m)}_forecasts.csv').exists())
     ]
 
     if mamba_global.net is None and recon_variants_missing:
@@ -495,6 +549,7 @@ def main():
 
             preds = mamba_feat.predict(test_df)
             preds['date'] = pd.to_datetime(preds['date'])
+            _assert_forecasts_usable(preds, 'mamba_feat')
             preds.to_csv(feat_fc_path, index=False)
             write_manifest(feat_fc_path, seed=args.seed, config=config,
                            variant='mamba_feat', stage='stage1')
@@ -512,7 +567,8 @@ def main():
 
     feat_recon_missing = [
         m for m in FEAT_RECON_METHODS
-        if args.force or not (art / f'mamba_recon_feat_{m}_forecasts.csv').exists()
+        if (only_raw is None and (only_feat is None or m == only_feat))
+        and (args.force or not (art / f'mamba_recon_feat_{m}_forecasts.csv').exists())
     ]
 
     if mamba_feat.net is None and feat_recon_missing:
@@ -532,12 +588,18 @@ def main():
 
     feat_ready = mamba_feat.net is not None
 
+    if args.stage1_only:
+        log.info('\n--stage1-only: Stage-1 base models complete; exiting before Stage 2.')
+        return
+
     # ── Phase 2: mamba_recon — 7 reconciliation methods ─────────────────────
     log.info('\n──────────────────────────────────────────────────────────────────────')
     log.info('Phase 2: mamba_recon — 7 reconciliation methods')
     log.info('──────────────────────────────────────────────────────────────────────')
 
     for method in RECON_METHODS + extra_recon_methods:
+        if only_feat is not None or (only_raw is not None and method != only_raw):
+            continue
         # Re-seed per variant. Without this the script seeds once and runs
         # variants in sequence, so each starts from whatever RNG state its
         # predecessors left — variant ORDER silently affects results, and a
@@ -585,6 +647,7 @@ def main():
 
             preds = model_v.predict(test_df)
             preds['date'] = pd.to_datetime(preds['date'])
+            _assert_forecasts_usable(preds, variant_name)
             preds.to_csv(fc_path, index=False)
             write_manifest(fc_path, seed=args.seed, config=cfg_v,
                            variant=variant_name, method=method)
@@ -603,6 +666,8 @@ def main():
     log.info('──────────────────────────────────────────────────────────────────────')
 
     for method in FEAT_RECON_METHODS:
+        if only_raw is not None or (only_feat is not None and method != only_feat):
+            continue
         set_seed(args.seed)          # see note in the Stage-2 loop above
         variant_name = f'mamba_recon_feat_{method}'
         fc_path = art / f'{variant_name}_forecasts.csv'
@@ -634,6 +699,7 @@ def main():
 
             preds = model_v.predict(test_df)
             preds['date'] = pd.to_datetime(preds['date'])
+            _assert_forecasts_usable(preds, variant_name)
             preds.to_csv(fc_path, index=False)
             write_manifest(fc_path, seed=args.seed, config=cfg_v,
                            variant=variant_name, method=method)
@@ -645,6 +711,11 @@ def main():
         except Exception:
             log.error(f'  {variant_name} FAILED')
             traceback.print_exc()
+
+    if args.only:
+        log.info(f'\n--only {args.only}: variant written. Skipping accumulation, WRMSSE '
+                 'and DM phases — run once without --only to score the full table.')
+        return
 
     # ── Phase 3b: pick up any other cached variants from prior --config runs ─
     # (e.g. F1/F1b/F2/F3 each request only their own extra_recon_methods

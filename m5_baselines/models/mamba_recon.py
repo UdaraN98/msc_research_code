@@ -48,6 +48,25 @@ _LEVEL_STATS_METHODS = frozenset({'levelwise_wls', 'levelwise', 'sharq_inspired'
 _ALL_METHODS = SUPPORTED_METHODS | {'composite_tweedie'}
 
 
+def assert_finite_loss(loss, epoch: int, total_epochs: int, method: str) -> None:
+    """Refuse to train through a non-finite Stage-2 loss.
+
+    A NaN or inf loss poisons every weight on the next ``opt.step()``, and
+    ``predict()`` then writes an all-empty forecast CSV. Downstream that is
+    indistinguishable from missing data: the accumulation step globs it back
+    in and the results table carries it as an ordinary row. Four of ten
+    variants entered the table that way in the first regeneration attempt, so
+    this has to raise rather than warn.
+    """
+    if not torch.isfinite(loss):
+        raise RuntimeError(
+            f'Stage-2 loss is non-finite ({loss.item()}) at epoch '
+            f'{epoch}/{total_epochs}, method={method}. Refusing to continue: '
+            'the resulting weights emit NaN forecasts, which score as missing '
+            'data rather than as a failed run.'
+        )
+
+
 class MambaDiffReconModel(MambaGlobalModel):
     """
     Mamba with differentiable hierarchical reconciliation.
@@ -348,6 +367,8 @@ class MambaDiffReconModel(MambaGlobalModel):
                     f'  Recon epoch {epoch + 1}/{self.recon_epochs} '
                     f'| method={self.recon_method} | loss={loss.item():.5f}'
                 )
+
+            assert_finite_loss(loss, epoch + 1, self.recon_epochs, self.recon_method)
 
             loss.backward()
             nn.utils.clip_grad_norm_(params, max_norm=1.0)
