@@ -29,3 +29,10 @@ events.*
 # ignored above. Tracking manifests would also dirty the tree after every run,
 # so the NEXT run would record a "-dirty" SHA and fail its own provenance check.
 *.manifest.json
+
+# Run logs. These live next to the artefacts they describe, so they must be
+# ignored for the same reason the manifests are: an untracked log file makes
+# the tree dirty, and the regeneration runner refuses to start on a dirty tree
+# (its manifests would record a "-dirty" SHA). Writing its own log must not be
+# what stops it running.
+*.log
