@@ -1050,8 +1050,10 @@ and the MPS/torch reconciliation backend (23).
 
 The provenance failure in the previous section cannot be fixed by
 reinterpreting the old numbers, so the ablation is being regenerated from a
-cleared cache under a single commit. The machinery is in place and verified;
-the run itself is not yet complete.
+cleared cache under a single commit. \textbf{That regeneration is now
+complete} --- seeds 42, 1 and 7, every row from commit \texttt{026881371}, no
+NaN. Its two substantive results are given at the end of this section;
+\texttt{REGENERATION\_RESULTS.md} carries the full tables.
 
 \begin{table}[H]
 \centering
@@ -1063,16 +1065,27 @@ the run itself is not yet complete.
 Clear caches on \texttt{-{}-force} & Done & 14/14 cleared. Ignoring caches was
 insufficient: the accumulation step globs them back in, so stale rows survived
 a ``forced'' run. \\
-Re-seed per variant & Done & The script seeded once and ran variants in
-sequence, so variant \emph{order} silently affected results. \\
+Re-seed per variant & Done, but
+\emph{insufficient} & The script seeded once and ran variants in sequence, so
+variant \emph{order} silently affected results. Re-seeding fixes RNG only;
+superseded by one interpreter per variant, below. \\
+One process per variant & Done &
+\texttt{-{}-stage1-only} plus \texttt{-{}-only VARIANT}. Removes the
+variant-order confound outright rather than approximating it. \\
+Guards on the silent failure & Done & Stage~2 refuses to step the optimiser on
+a non-finite loss; no NaN-bearing forecast can be written to the cache;
+\texttt{check\_regen\_health.py} re-checks each finished seed. \\
 Provenance manifests + loader guard & Done & Refuses a planted foreign-SHA
 artefact, naming SHA, file and remedy; \texttt{-{}-allow-mixed-provenance}
 overrides with a loud warning. \\
 Aliased-loss test on the real $d^2$ & Done & $1.28285 = 1.28285$ to 5\,dp. \\
-Regenerate seeds 42, 1, 7 & \textbf{Blocked} & See below. \\
+Regenerate seeds 42, 1, 7 & \textbf{Done} & 36/36 steps, 0 failures, 3/3
+health checks passed, 0 NaN, one SHA \texttt{026881371}. The blocker was
+process state shared across variants, not the Stage-1 budget (see below).
+Measured 4.6\,h per seed. \\
 \bottomrule
 \end{tabular}
-\caption{Task~1 progress. Unit tests grew from 130 to 159.}
+\caption{Task~1 progress. Unit tests grew from 130 to 175.}
 \end{table}
 
 \subsection{Three further defects, none visible to unit tests}
@@ -1116,26 +1129,96 @@ This contradicts Part~II's Phase~0 report, which records \texttt{torch.compile}
 recovering the parallel-scan gap (68.3\,ms $\to$ 22.2\,ms). That is not
 reproducible on this build: inductor cannot compile Metal kernels at all here.
 
-\subsection{Why the regeneration is blocked}
+\subsection{Why the regeneration first failed --- and what the cause actually was}
 
 To keep the run affordable I reduced Stage~1 from 30 epochs to 10, justified by
 its validation curve: training loss fell 5.8\% while validation improved 1.9\%
-and then oscillated within noise. That reasoning was correct about Stage~1 and
-wrong about the run. Stage~2 fine-tunes full-batch at $\text{lr} \times 0.1$ on
-top of those weights, and a less-converged backbone makes that step diverge.
-\textbf{Four of ten variants produced entirely NaN forecasts}
-(\texttt{levelwise\_wls}, \texttt{sharq\_inspired}, \texttt{feat\_wrmsse},
-\texttt{feat\_levelwise}).
+and then oscillated within noise. The run then produced \textbf{entirely NaN
+forecasts for four of ten variants} (\texttt{levelwise\_wls},
+\texttt{sharq\_inspired}, \texttt{feat\_wrmsse}, \texttt{feat\_levelwise}), and
+I attributed that to the reduced budget: Stage~2 fine-tunes full-batch at
+$\text{lr}\times0.1$, so a less-converged backbone seemed the obvious culprit.
 
-The evidence is unambiguous. \texttt{levelwise\_wls} opens at loss 21.4 where
-\texttt{wrmsse} --- the algebraically identical objective --- opens at 2.09, then
-goes NaN at epoch~2. On 30-epoch weights the two are byte-identical. So the
-ablation requires a Stage~1 budget sufficient for Stage~2 stability: 30 epochs
-works, 10 does not, and the threshold between them is unknown.
+\textbf{That diagnosis was wrong, and the evidence I gave for it does not
+reproduce.} I recorded \texttt{levelwise\_wls} opening Stage~2 at loss 21.4
+where \texttt{wrmsse} --- the algebraically identical objective on this data ---
+opens at 2.09. Re-running both from the \emph{same} saved 10-epoch weights, they
+open at \textbf{2.08719 and 2.08719}. They must: \texttt{wls\_weights} is
+defined as $(1/d^2)$ clipped at $10^4$, the clip never activates on CA\_1, and
+the two loss modules are then the same function of the same inputs. Run on its
+own, \texttt{levelwise\_wls} trains those 10-epoch weights to completion ---
+$2.08719 \to 1.60744 \to 1.22292 \to \ldots \to 0.44552$ --- instead of going
+NaN at epoch~2.
 
-This is a constraint on every future experiment that trains a cheaper backbone,
-and it is documented nowhere in the existing work. Stage~1's own validation
-curve gives no warning --- it plateaus by epoch~8 and looks fully converged.
+The real signature is positional, not per-method. Ordered as the sweep ran
+them, variants 1--5 are clean, 6--9 are wholly NaN, and the tenth never
+finished. The variants that failed were not the ones with fragile objectives;
+they were the ones that ran late, after \texttt{erm} --- which fits a free-form
+$3049 \times 9180$ matrix and is by far the heaviest step in the sweep.
+
+All ten variants ran in \emph{one} interpreter. The per-variant re-seeding added
+earlier in Task~1 resets Python, NumPy and Torch RNG, but it cannot reset
+allocator or library state, so a variant running sixth was never running under
+the same conditions as one running first. The precise mechanism is not
+characterised; what is established is that the failure travels with position in
+the sweep rather than with the objective, and that it disappears under
+isolation.
+
+\paragraph{The fix.} One interpreter per variant, via \texttt{-{}-stage1-only}
+and \texttt{-{}-only VARIANT} on \texttt{run\_mamba\_ablation.py}. This removes
+the variant-order confound outright, which is also what ``every row comes from
+one code state'' was supposed to mean --- re-seeding was only ever an
+approximation of it.
+
+Two guards make the original failure loud rather than silent, which is why it
+survived long enough to be mis-diagnosed. Stage~2 now refuses to step the
+optimiser on a non-finite loss, and no forecast frame containing NaN can be
+written to the cache. Previously both failures produced files that the
+accumulation step globbed back in and that WRMSSE scored as blanks, so four
+broken variants reached the results table looking like ordinary rows.
+\texttt{scripts/check\_regen\_health.py} re-checks each finished seed for
+missing variants, NaN forecasts, and manifest SHA agreement. Unit tests grew
+from 159 to \textbf{175}.
+
+\paragraph{Consequence.} The ``minimum stable Stage-1 budget'' question raised in
+the previous version of this section was a false problem: there is no evidence
+that 10 epochs destabilises Stage~2, and the claim that 30 works and 10 does not
+should not be carried forward. The regeneration cost therefore falls from
+$\approx$10.5\,h per seed at 30 epochs to $\approx$4.8\,h per seed at 10, and
+the run is no longer blocked on resolving a threshold that does not exist.
+
+\subsection{What the regenerated ablation shows}
+
+\paragraph{Result 1: the aliased pair collapses.} Part~I reports \texttt{wrmsse}
+and \texttt{levelwise\_wls} \textbf{28\% apart} (0.9038 vs 1.16415). Regenerated
+in one code state they are identical in \emph{every} column, on \emph{every}
+seed --- 0.63931 each on seed~42, 0.6248 each on seed~1, and
+$0.63622 \pm 0.01022$ across all three. The residual between their forecasts is
+$7.7\times10^{-5}$, which is float32 $\text{mse}/d^2$ against
+$\text{mse}\cdot(1/d^2)$ differing in the last ULP and compounding over ten
+epochs. The 28\% gap was never a method difference.
+
+\paragraph{Result 2: the seed instability was the harness.} Part~I flags four
+variants as seed-unstable at relative std $>5\%$
+(\texttt{sharq\_inspired} 8.0\%, \texttt{feat\_wrmsse} 7.3\%,
+\texttt{feat\_levelwise} 6.5\%, \texttt{feat\_sharq\_inspired} 5.4\%).
+\textbf{The regenerated table has none}, and relative std falls for every
+variant without exception --- \texttt{projection\_ols} from 4.1\% to 0.6\%,
+\texttt{sharq\_inspired} from 8.0\% to 2.0\%. Seed variation was not a property
+of these methods.
+
+\paragraph{What the table does and does not license.} It is internally
+consistent, reproducible from one commit, and ranks methods differently from
+Part~I: the best variant is \texttt{feat\_wrmsse} (0.628) rather than
+\texttt{projection\_ols}, and \texttt{erm} (1.758) is unambiguously worst rather
+than mid-table. It does \emph{not} license reading the per-variant deltas
+against Part~I as the size of the provenance error: this run is at 10 Stage-1
+epochs against Part~I's 30, so epoch budget and code state both changed and the
+two effects are confounded. A 30-epoch comparison is now only a config change
+and a longer run ($\approx$10.5\,h per seed against the 4.6\,h measured here).
+Note also that this reproduces the \emph{original} experiment --- stride~7, no
+covariates --- so it is a trustworthy record of what that experiment shows, not
+a corrected model.
 
 % ══════════════════════════════════════════════════════════════════════════════
 \section{Future Directions}
@@ -1146,19 +1229,28 @@ TreeScan being the leading result.
 \subsection*{Blocking}
 
 \begin{enumerate}[leftmargin=*]
-  \item \textbf{Regenerate the Part~I ablation from a cleared cache.} Delete
-        \texttt{artifacts/seed\_*/mamba\_recon\_*\_forecasts.csv} and re-run with
-        \texttt{--force} so every row comes from one code state. Until this is
-        done the ablation chapter cannot go into the thesis in any form.
-        The machinery for this is now built and verified (see the previous
-        section); what remains is the run itself, at a Stage~1 budget high
-        enough for Stage~2 to remain stable. Measured cost is
-        \textbf{$\approx$10.5\,h per seed at 30 epochs} --- higher than first
-        estimated, because \texttt{-{}-force} retrains \emph{two} Stage~1 models
-        per seed (\texttt{mamba\_global} and \texttt{mamba\_feat}, the latter
-        required by the three \texttt{mamba\_recon\_feat\_*} variants).
-        Establishing the minimum stable budget between 10 and 30 epochs would
-        cut this materially and is worth doing first.
+  \item \textbf{Regenerate the Part~I ablation from a cleared cache.}
+        \textbf{Done} --- seeds 42, 1 and 7, one process per variant, every row
+        from commit \texttt{026881371}, no NaN. This item is closed; the
+        remaining question below is only whether to repeat it at 30 epochs.
+        The earlier plan for this item --- first establish a minimum Stage~1
+        budget between 10 and 30 epochs --- has been dropped: that threshold was
+        inferred from the failed run's NaN variants, and those turned out not to
+        be a budget effect at all (see the previous section). At 10 epochs the
+        measured cost is \textbf{$\approx$4.8\,h per seed}, against the
+        $\approx$10.5\,h per seed a 30-epoch run would need; both figures
+        include \emph{two} Stage~1 models per seed (\texttt{mamba\_global} and
+        \texttt{mamba\_feat}, the latter required by the three
+        \texttt{mamba\_recon\_feat\_*} variants).
+
+        Two caveats on the table this produces. It is at 10 Stage-1 epochs, so
+        it is \textbf{not numerically comparable} to the published 30-epoch
+        figures --- though those are not reproducible at any epoch count, since
+        they predate their own code, which is why the table is being regenerated
+        rather than revised. And \texttt{wrmsse} and \texttt{levelwise\_wls}
+        should be expected to come out equal to within float32 rounding, because
+        they are the same objective on this data; a regenerated table that still
+        separates them by 28\% would mean something further is wrong.
 \end{enumerate}
 
 \subsection*{High value, low cost}

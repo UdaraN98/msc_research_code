@@ -130,11 +130,31 @@ methods are ~0.003-0.06 WRMSSE. If two *identical* losses can land 0.26 apart
 in that harness, its rankings — including the F1-vs-F2 comparison reported at
 p=0.0002 — cannot be trusted until the discrepancy is explained.
 
-Separately, `run_mamba_ablation.py` calls `set_seed` once (line 289) and never
-re-seeds per variant, so every variant starts from whatever RNG state its
-predecessors left behind. That is a real weakness independent of the above.
+Separately, `run_mamba_ablation.py` originally called `set_seed` once and never
+re-seeded per variant, so every variant started from whatever RNG state its
+predecessors left behind. Per-variant re-seeding was added in `1240338`. That
+turned out to be necessary but *not sufficient* — re-seeding resets RNG and
+nothing else, which is why the sweep is now split across processes; see the
+update at the end of this file.
 
 ## Recommended next step
 
-Regenerate the ablation from a clean cache (`--force`) so every row comes from
-one code state. Until then no ranking from it should be quoted.
+Regenerate the ablation from a clean cache so every row comes from one code
+state. Until then no ranking from it should be quoted.
+
+**Update (2026-09-27).** `--force` alone is not enough, and the first attempt
+at this failed in an instructive way. Running all ten variants in one
+interpreter produced entirely-NaN forecasts for every variant from the sixth
+onward, while the first five were clean — and because a NaN forecast scores as
+missing data rather than as an error, all four reached the results table
+looking like ordinary rows. This was first read as the reduced Stage-1 budget
+(10 epochs) destabilising Stage-2. It is not: `wrmsse` and `levelwise_wls` both
+open Stage-2 at **2.08719** on those same weights, and `levelwise_wls` run
+alone trains them to completion (0% NaN, against 100% inside the sweep — same
+SHA, same config hash, same seed). The failure tracks position in the sweep,
+not the objective.
+
+The regeneration therefore runs **one process per variant**
+(`--stage1-only`, then `--only VARIANT`, then a scoring pass), via
+`scripts/run_task1_regeneration.sh`. See that script's header and
+`artifacts/regen_failed_serial/README.md` for the full record.
