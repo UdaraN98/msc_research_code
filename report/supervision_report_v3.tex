@@ -1231,16 +1231,43 @@ thesis should present them as such.
 bottom-level series, 9{,}180 in total --- because the training budget will not
 support more. Four consequences must be stated rather than fixed:
 
+With one state and one store, \texttt{Total}, \texttt{CA} and \texttt{CA\_1} are
+the same time series, and the three item-granularity levels coincide likewise.
+Verified against the summing matrix by comparing series \emph{values} rather than
+ids (\texttt{scripts/describe\_hierarchy.py}; an id-based check finds nothing,
+because the ids do differ):
+
+\begin{center}
+\footnotesize
+\begin{tabular}{lrr}
+\toprule
+\textbf{Numerically identical levels} & \textbf{Distinct series} & \textbf{Share of WRMSSE} \\
+\midrule
+Level 1 $=$ 2 $=$ 3     & \textbf{1} & 25\% \\
+Level 4 $=$ 6 $=$ 8     & 3          & 25\% \\
+Level 5 $=$ 7 $=$ 9     & 7          & 25\% \\
+Level 10 $=$ 11 $=$ 12  & 3{,}049    & 25\% \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent
+So the 12-level WRMSSE is four distinct groups counted three times each. Because
+the metric averages over the twelve \emph{declared} levels, each group takes
+exactly $3/12 = 25\%$ of it: \textbf{a quarter of every WRMSSE in this report is
+one single series}, and that is exact rather than approximate. Two further
+consequences:
+
 \begin{itemize}[noitemsep,leftmargin=1.4em]
-  \item Levels 1/2/3, 4/6/8, 5/7/9 and 10/11/12 are \textbf{duplicates}, so the
-        12-level WRMSSE is really four distinct groups counted three times each.
-  \item \textbf{25\% of the headline number rests on a single series.}
-  \item CA\_1 contains only \textbf{11 genuinely distinct aggregate series},
-        very likely too few to support a post-hoc reconciliation study at all.
-        The negative reconciliation result in Part~III may therefore be a
-        property of this subset rather than of reconciliation, and within this
-        study that cannot be distinguished. It should be reported as a result
-        \emph{on CA\_1}, not as a general finding about reconciliation.
+  \item The 33 aggregate series ids reduce to only \textbf{11 numerically
+        distinct aggregate series}. That is very likely too few to support a
+        post-hoc reconciliation study at all --- reconciliation can only add
+        value if aggregate forecasts carry information the bottom level lacks,
+        and there are barely any aggregates here to carry it. The negative
+        reconciliation result in Part~III may therefore be a property of this
+        subset rather than of reconciliation, and within this study the two
+        cannot be distinguished. \textbf{It must be reported as a result on
+        CA\_1, not as a general finding about reconciliation.}
   \item WRMSSE weights are recomputed within the subset, so no score here is
         comparable to the full M5 leaderboard.
 \end{itemize}
