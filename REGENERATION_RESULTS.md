@@ -86,13 +86,30 @@ worst rather than mid-table.
 
 **Does not:** the per-variant deltas against Part I are **not** the size of the
 provenance error. This run is at 10 Stage-1 epochs against Part I's 30, so
-epoch budget and code state both changed and the two are confounded. A 30-epoch
-comparison is now just a config change and a longer run (~10.5 h/seed against
-the 4.8 h/seed measured here); nothing blocks it.
+epoch budget and code state both changed and the two are confounded.
+
+**A 30-epoch repeat is ruled out** (decision, 2026-09-28): the models converge
+well before 10 epochs and longer schedules overfit. From this run's own curves,
+seed 42 — `mamba_global` best val at **epoch 8** (train falls 6.0% monotonically,
+val then flat in 0.0203–0.0207); `mamba_feat` best val at **epoch 6** (train
+falls 9.0%, still improving for four epochs after val stops). Both pass their
+optimum before epoch 10, so 30 would leave every model past its best. The
+confound is instead resolved by noting that the Part I figures are not
+reproducible at *any* epoch count, since they predate their own code — which is
+why the table was regenerated rather than revised. The right fix for per-seed
+variation in the optimum is early stopping, not a longer fixed schedule.
 
 Note also that this reproduces the *original* experiment (stride 7, no
 covariates), i.e. the pre-phase-fix backbone. It is a trustworthy record of
 what that experiment shows, not a corrected model.
+
+**Scope.** This study is deliberately confined to the single store CA_1 for
+computational reasons. Its known consequences — duplicate hierarchy levels, 25%
+of WRMSSE resting on one series, and only 11 genuinely distinct aggregate series
+— are limitations to be stated, not defects to be fixed. In particular the
+negative reconciliation result should be reported as a finding *on CA_1*, since
+11 aggregates is very likely too few to support a reconciliation study and this
+study cannot distinguish the two explanations.
 
 ## Reproducing
 

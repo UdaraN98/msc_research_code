@@ -21,6 +21,17 @@
 # published 30-epoch figures. It is internally consistent and reproducible from
 # one commit, which is what Task 1 asks for; the published numbers are not
 # reproducible at any epoch count, since they predate their own code.
+#
+# CONFIRMED on the completed run (2026-09-27, seed 42), and 30 epochs is now
+# ruled out rather than merely unnecessary — both models pass their validation
+# optimum before epoch 10, so a longer schedule overfits:
+#
+#     mamba_global  train -6.0% monotone, best val epoch 8, then flat
+#     mamba_feat    train -9.0% monotone, best val epoch 6, train still
+#                   falling for four epochs after val stops improving
+#
+# Per-seed variation in where that optimum falls is a case for early stopping
+# on validation loss, not for a longer fixed schedule.
 models:
   mamba_global:
     epochs: 10
