@@ -36,3 +36,11 @@ events.*
 # (its manifests would record a "-dirty" SHA). Writing its own log must not be
 # what stops it running.
 *.log
+
+# Per-run output trees of the sprint batches (stride study, rolling-origin
+# baselines). A batch writes a new stage1_summary.json after every run; if
+# those were trackable, the first finished run would dirty the tree and every
+# later run in the same batch would record a "-dirty" SHA. Results are
+# committed via the aggregated tables (artifacts/stride_study/), not per run.
+artifacts/stride/
+artifacts/origins/
