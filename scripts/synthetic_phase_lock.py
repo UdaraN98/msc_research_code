@@ -12,10 +12,10 @@ Hypotheses (m5_baselines/phase_lock.py):
   H1  g = gcd(s, P) = P, no covariates: the forecast is rotated by exactly
       expected_offset(...) and error rises whenever the offset is nonzero.
   H2  g = 1: error does not depend on the inference phase.
-  H3  covariates remove the dependence when they vary across training windows
-      (g < P) -- but are INERT when g = P: every training window then sees the
-      identical covariate block, so they carry no information and the model
-      ignores them.  (Found in the first smoke run; the M5 s7_cov cell tests it.)
+  H3  (original) covariates remove the dependence when g < P.  REFUTED by the
+      full grid: covariates are inert at g = P (identical in every training
+      window), make 1 < g < P WORSE (unseen covariate patterns are trusted),
+      and help only at g = 1.  See SYNTHETIC_RESULTS.md.
   (1 < g < P is reported, not assumed: the model must partly read the
    context there, and whether that generalises to unseen phases is empirical.)
 
