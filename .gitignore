@@ -44,3 +44,6 @@ events.*
 # committed via the aggregated tables (artifacts/stride_study/), not per run.
 artifacts/stride/
 artifacts/origins/
+
+# Frozen worktrees used by long batch runs (scripts/run_stride_study.sh).
+.worktrees/

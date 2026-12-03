@@ -18,6 +18,14 @@
 #
 # The final origin O3 is sealed until the freeze: it is NOT in the default
 # ORIGINS, and running it requires UNSEAL_O3=1.
+#
+# ── Frozen code ─────────────────────────────────────────────────────────────
+# The batch runs for days while development continues in this tree. Manifests
+# record git_sha() at write time, so running from the live tree would stamp
+# every run after the first edit "-dirty" (and RESUME would stop matching).
+# Each batch therefore runs from a detached worktree at the launch SHA
+# (.worktrees/<sha>), with the ignored features.parquet symlinked in and the
+# main .venv's interpreter. Outputs go to absolute paths under this tree.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
@@ -48,7 +56,19 @@ for c in $CELLS; do
 done
 
 SHA=$(git rev-parse HEAD)
-say "STRIDE STUDY START  sha=${SHA}  extra=[${EXTRA}]  origins=[${ORIGINS}]  seeds=[${SEEDS}]  cells=[${CELLS}]  resume=${RESUME}"
+MAIN=$(pwd)
+PY="${MAIN}/.venv/bin/python"
+case "$ART" in /*) ;; *) ART="${MAIN}/${ART}" ;; esac
+case "$LOG" in /*) ;; *) LOG="${MAIN}/${LOG}" ;; esac
+WT="${MAIN}/.worktrees/${SHA:0:12}"
+if [ ! -d "$WT" ]; then
+  git worktree add --detach "$WT" "$SHA" >/dev/null 2>&1 || { say "REFUSING: could not create worktree $WT"; exit 1; }
+fi
+ln -sf "${MAIN}/data/processed/features.parquet" "${WT}/data/processed/features.parquet"
+if [ -n "$(git -C "$WT" status --porcelain)" ]; then
+  say "REFUSING: frozen worktree $WT is dirty"; exit 1
+fi
+say "STRIDE STUDY START  sha=${SHA}  worktree=${WT}  extra=[${EXTRA}]  origins=[${ORIGINS}]  seeds=[${SEEDS}]  cells=[${CELLS}]  resume=${RESUME}"
 
 n_ok=0; n_fail=0; n_skip=0
 for SEED in $SEEDS; do
@@ -65,13 +85,13 @@ for SEED in $SEEDS; do
       fi
       rm -rf "$dir"; mkdir -p "$dir"
       t0=$SECONDS
-      uv run python -u scripts/train_stage1.py \
+      ( cd "$WT" && "$PY" -u scripts/train_stage1.py \
           --config "configs/stride_${C}.yaml" --origin "$O" --seed "$SEED" \
-          --artifacts-dir "$dir" $EXTRA >>"${dir}/run.log" 2>&1
+          --artifacts-dir "$dir" $EXTRA ) >>"${dir}/run.log" 2>&1
       rc=$?
       el=$((SECONDS - t0))
       if [ $rc -eq 0 ] && [ -f "${dir}/stage1_summary.json" ]; then
-        w=$(uv run python -c "import json,sys;d=json.load(open(sys.argv[1]));print(d.get('wrmsse'),'best_epoch',d.get('best_epoch'),'shift',d.get('best_shift'))" "${dir}/stage1_summary.json")
+        w=$("$PY" -c "import json,sys;d=json.load(open(sys.argv[1]));print(d.get('wrmsse'),'best_epoch',d.get('best_epoch'),'shift',d.get('best_shift'))" "${dir}/stage1_summary.json")
         say "  ${tag}: OK (${el}s)  wrmsse ${w}"
         n_ok=$((n_ok+1))
       else
