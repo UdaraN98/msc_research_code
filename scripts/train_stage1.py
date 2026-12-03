@@ -28,6 +28,7 @@ import hashlib
 import json as _json
 from scipy import sparse
 
+from m5_baselines.data.splits import DEFAULT_ORIGIN, ORIGINS, rolling_origin_split
 from m5_baselines.models.all_level_forecast import build_all_level_history
 from m5_baselines.models.future_covariates import SOURCE_COLS as FC_SOURCE_COLS
 from m5_baselines.models.mamba_global import MambaGlobalModel
@@ -98,6 +99,8 @@ def main():
     ap.add_argument('--seed', type=int, default=42)
     ap.add_argument('--n-series', type=int, default=0, help='0 = all series')
     ap.add_argument('--epochs', type=int, default=0, help='0 = use config value')
+    ap.add_argument('--origin', default=DEFAULT_ORIGIN, choices=sorted(ORIGINS),
+                    help='rolling-origin test window (O3 = final, historical default)')
     ap.add_argument('--include-aggregates', action='store_true',
                     help='train on the distinct aggregate nodes too, so post-hoc '
                          'reconciliation has in-distribution aggregate base forecasts')
@@ -119,18 +122,13 @@ def main():
     log.info('Loading features …')
     f = pd.read_parquet(proc / 'features.parquet')
     f['date'] = pd.to_datetime(f['date'])
-    mx = int(f['d_int'].max())
-    test_days = list(range(mx - horizon + 1, mx + 1))
-    val_days = list(range(mx - 2 * horizon + 1, mx - horizon + 1))
-
     if args.n_series:
         keep = sorted(f['id'].unique())[:args.n_series]
         f = f[f['id'].isin(keep)]
         log.info(f'Subset: {len(keep)} series')
 
-    test_df = f[f['d_int'].isin(test_days)].copy()
-    val_df = f[f['d_int'].isin(val_days)].copy()
-    train_df = f[~f['d_int'].isin(test_days + val_days)].copy()
+    train_df, val_df, test_df, days = rolling_origin_split(f, horizon, args.origin)
+    log.info(f'Origin {days.origin}: test d_{days.test_days[0]}-{days.test_days[-1]}')
     log.info(f'Split — train {len(train_df):,} | val {len(val_df):,} | test {len(test_df):,}')
 
     n_bottom_series = train_df['id'].nunique()
@@ -183,6 +181,13 @@ def main():
                'aggregate_oversample': args.aggregate_oversample if args.include_aggregates else 0,
                'future_covariates': m.future_cov_enabled,
                'epochs': m.epochs, 'n_series': int(f['id'].nunique()),
+               'origin': days.origin,
+               'test_days': [days.test_days[0], days.test_days[-1]],
+               'holdout_val': m.holdout_val,
+               'early_stopping': m.early_stop_enabled,
+               'epochs_run': len(m.val_curve_) or m.epochs,
+               'best_epoch': m.best_epoch_,
+               'val_curve': [round(v, 6) for v in m.val_curve_],
                'train_minutes': round(mins, 2),
                'corr_shift0': round(c0, 4), 'best_shift': kb,
                'corr_best': round(cb, 4)},

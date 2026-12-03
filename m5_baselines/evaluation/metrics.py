@@ -235,6 +235,85 @@ def compute_wrmsse(
 
 
 # ──────────────────────────────────────────────────────────────────────────────
+#  WRMSSE as a fixed linear functional (for exact-metric significance tests)
+# ──────────────────────────────────────────────────────────────────────────────
+
+def wrmsse_parts(
+    train_bottom: pd.DataFrame,
+    test_bottom: pd.DataFrame,
+    S: sparse.csr_matrix,
+    series_order: dict,
+    hierarchy_levels: dict,
+) -> dict:
+    """Everything in WRMSSE that does not depend on the forecast.
+
+    WRMSSE = sum_i W_i * sqrt( mean_t (pred_A[i,t] - test_A[i,t])^2 * inv_scale_i )
+
+    with W_i = (dollar weight of series i within its level) / n_levels and
+    inv_scale_i = 0 for series _rmsse_single scores as 0 (never sold, <2 active
+    days, zero naive error).  Built once, it lets a resampling test recompute
+    the *exact* metric thousands of times; `wrmsse_from_parts` must agree with
+    compute_wrmsse to floating-point precision (tests/test_wrmsse_delta.py).
+    """
+    bottom_ids = series_order['bottom']
+    all_ids = series_order['all']
+    train_dates = sorted(train_bottom['date'].unique())
+    test_dates = sorted(test_bottom['date'].unique())
+
+    train_mat = _build_matrix(train_bottom, 'id', 'date', 'sales', bottom_ids, train_dates)
+    test_mat = _build_matrix(test_bottom, 'id', 'date', 'sales', bottom_ids, test_dates)
+    S_arr = S.toarray().astype(np.float64)
+    train_A = S_arr @ train_mat
+    test_A = S_arr @ test_mat
+
+    inv_scale = np.zeros(len(all_ids), dtype=np.float64)
+    for i in range(len(all_ids)):
+        y = train_A[i]
+        active = np.flatnonzero(y > 0)
+        if active.size == 0:
+            continue
+        y = y[int(active[0]):]
+        if y.size < 2:
+            continue
+        sc = float(np.mean(np.diff(y) ** 2))
+        if sc > 0:
+            inv_scale[i] = 1.0 / sc
+
+    dollar = _dollar_weights(train_bottom, bottom_ids, S_arr)
+    all_to_idx = {sid: i for i, sid in enumerate(all_ids)}
+    W = np.zeros(len(all_ids), dtype=np.float64)
+    levels = [k for k, v in sorted(hierarchy_levels.items())
+              if any(s in all_to_idx for s in v)]
+    for level_key in levels:
+        idxs = np.array([all_to_idx[s] for s in hierarchy_levels[level_key]
+                         if s in all_to_idx], dtype=np.intp)
+        lvl = dollar[idxs]
+        tot = lvl.sum()
+        w = lvl / tot if tot > 0 else np.ones(idxs.size) / idxs.size
+        W[idxs] += w / len(levels)
+
+    return {'S_arr': S_arr, 'test_A': test_A, 'inv_scale': inv_scale, 'W': W,
+            'bottom_ids': bottom_ids, 'test_dates': test_dates}
+
+
+def scaled_sq_errors(parts: dict, pred_bottom: pd.DataFrame) -> np.ndarray:
+    """(n_all, n_days) matrix of squared aggregate errors times inv_scale."""
+    pred_clean = (pred_bottom.rename(columns={'series_id': 'id', 'point_forecast': 'sales'})
+                  [lambda d: d['id'].isin(set(parts['bottom_ids']))])
+    pred_mat = _build_matrix(pred_clean, 'id', 'date', 'sales',
+                             parts['bottom_ids'], parts['test_dates'])
+    pred_mat = np.clip(pred_mat, 0.0, None)
+    err = parts['S_arr'] @ pred_mat - parts['test_A']
+    return (err ** 2) * parts['inv_scale'][:, None]
+
+
+def wrmsse_from_parts(parts: dict, Q: np.ndarray, day_idx=None) -> float:
+    """WRMSSE from scaled squared errors Q, optionally over a resample of days."""
+    q = Q if day_idx is None else Q[:, day_idx]
+    return float(parts['W'] @ np.sqrt(q.mean(axis=1)))
+
+
+# ──────────────────────────────────────────────────────────────────────────────
 #  Legacy entry-point (backward compat with old run_pipeline calls)
 # ──────────────────────────────────────────────────────────────────────────────
 

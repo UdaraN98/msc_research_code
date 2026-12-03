@@ -1,0 +1,26 @@
+# Stride study (paper, sprint batch A/B) — stride 5, future covariates cov.
+#
+# One cell of the 2x2 design: stride {7, 5} x known-future covariates {off, on}.
+#   stride 7 (shares the factor 7 with the weekly period) samples ONE weekday
+#   phase, so without calendar input the network can only encode day-of-week
+#   positionally; stride 5 (gcd(5,7)=1) samples all seven.
+# Every cell uses a genuinely held-out val window and early stopping on it, with
+# the 10-epoch budget as a cap.
+# Run per origin/seed:
+#   uv run python scripts/train_stage1.py --config configs/stride_s5_cov.yaml \
+#       --origin O1 --seed 42 --artifacts-dir artifacts/stride/O1/s5_cov/seed_42
+train:
+  autocast: false
+  compile:  false
+  stride:   5
+  holdout_val: true
+  early_stopping:
+    enabled: true
+    patience: 2
+models:
+  mamba_global:
+    epochs: 10
+future_covariates:
+  enabled: true
+inference:
+  phase_aligned: false

@@ -39,6 +39,7 @@ from scipy import sparse
 
 from m5_baselines.data.download   import download_m5_data
 from m5_baselines.data.hierarchy  import prepare_hierarchy
+from m5_baselines.data.splits     import DEFAULT_ORIGIN, ORIGINS, rolling_origin_split
 from m5_baselines.features.engineering import create_features
 from m5_baselines.evaluation.metrics   import compute_wrmsse
 from m5_baselines.evaluation.significance import diebold_mariano_test
@@ -135,18 +136,43 @@ def main():
     logger.info("M5 Baselines Pipeline")
     logger.info("=" * 60)
 
-    with open("configs/default.yaml") as f:
-        config = yaml.safe_load(f)
+    import argparse
+    ap = argparse.ArgumentParser(description='M5 baseline pipeline')
+    ap.add_argument('--config', default='configs/default.yaml')
+    ap.add_argument('--origin', default=None, choices=sorted(ORIGINS),
+                    help='rolling-origin test window; overrides evaluation.origin')
+    ap.add_argument('--seed', type=int, default=None, help='overrides config seed')
+    ap.add_argument('--artifacts-dir', default=None,
+                    help='default: artifacts/ for the historical O3/seed-42 run, '
+                         'else artifacts/origins/{origin}/seed_{seed}')
+    args = ap.parse_args()
 
-    _set_seed(config.get('seed', 42))
+    with open(args.config) as f:
+        config = yaml.safe_load(f)
+    if args.origin:
+        config.setdefault('evaluation', {})['origin'] = args.origin
+    if args.seed is not None:
+        config['seed'] = args.seed
+    origin = config.get('evaluation', {}).get('origin', DEFAULT_ORIGIN)
+    seed = config.get('seed', 42)
+
+    _set_seed(seed)
 
     raw_dir       = config['data']['raw_dir']
     processed_dir = config['data']['processed_dir']
-    artifact_dir  = Path(config['data'].get('artifacts_dir', 'artifacts'))
+    if args.artifacts_dir:
+        artifact_dir = Path(args.artifacts_dir)
+    elif origin == DEFAULT_ORIGIN and seed == 42:
+        artifact_dir = Path(config['data'].get('artifacts_dir', 'artifacts'))
+    else:
+        # Never let a development-origin or extra-seed run overwrite the
+        # historical artefacts in artifacts/.
+        artifact_dir = Path('artifacts') / 'origins' / origin / f'seed_{seed}'
+    config['data']['artifacts_dir'] = str(artifact_dir)
     stores        = config['data']['stores']
     horizon       = config['forecast']['horizon']
 
-    artifact_dir.mkdir(exist_ok=True)
+    artifact_dir.mkdir(parents=True, exist_ok=True)
 
     # ── 1. Download ──────────────────────────────────────────────────────────
     try:
@@ -185,14 +211,11 @@ def main():
     S_df.insert(0, 'unique_id', order['all'])
 
     # ── 5. Temporal split (no shuffle, no leakage) ───────────────────────────
-    max_day   = int(features_df['d_int'].max())
-    test_days = list(range(max_day - horizon + 1, max_day + 1))
-    val_days  = list(range(max_day - 2 * horizon + 1, max_day - horizon + 1))
+    # Rolling origin: evaluation.origin (O1/O2 development, O3 final = default,
+    # identical to the historical split). See m5_baselines/data/splits.py.
+    train_df, val_df, test_df, days = rolling_origin_split(features_df, horizon, origin)
 
-    test_df  = features_df[features_df['d_int'].isin(test_days)].copy()
-    val_df   = features_df[features_df['d_int'].isin(val_days)].copy()
-    train_df = features_df[~features_df['d_int'].isin(test_days + val_days)].copy()
-
+    logger.info(f"Origin {days.origin}: test d_{days.test_days[0]}-{days.test_days[-1]}")
     logger.info(f"Split — train: {len(train_df):,}  val: {len(val_df):,}  test: {len(test_df):,} rows")
 
     # Ensure date dtype is consistent (string → datetime)
