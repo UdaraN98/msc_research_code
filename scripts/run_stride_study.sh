@@ -26,51 +26,65 @@
 # Each batch therefore runs from a detached worktree at the launch SHA
 # (.worktrees/<sha>), with the ignored features.parquet symlinked in and the
 # main .venv's interpreter. Outputs go to absolute paths under this tree.
+#
+# The runner itself also re-executes from the worktree copy, and its whole body
+# is a function, so bash has parsed everything before running anything. Bash
+# reads scripts incrementally: editing a running runner made a validation run
+# re-execute its `rm -rf` of a finished run and then die on a syntax error.
 set -uo pipefail
-cd "$(dirname "$0")/.."
 
+main() {
 ART=${ART:-artifacts/stride}
 ORIGINS=${ORIGINS:-O1 O2}
 SEEDS=${SEEDS:-42 1 7}
 CELLS=${CELLS:-s7_nocov s7_cov s5_nocov s5_cov}
 RESUME=${RESUME:-0}
 EXTRA=${EXTRA:-}          # smoke tests only, e.g. EXTRA="--n-series 100 --epochs 2"
-LOG=${LOG:-${ART}/stride_study.log}
 
-mkdir -p "$ART"
-[ "$RESUME" = 1 ] || : > "$LOG"
+if [ -z "${STRIDE_FROZEN:-}" ]; then
+  # ── launcher: runs in the live tree, then hands over to the frozen copy ──
+  cd "$(dirname "$0")/.."
+  local MAIN; MAIN=$(pwd)
+  case "$ART" in /*) ;; *) ART="${MAIN}/${ART}" ;; esac
+  LOG=${LOG:-${ART}/stride_study.log}
+  case "$LOG" in /*) ;; *) LOG="${MAIN}/${LOG}" ;; esac
+  mkdir -p "$ART"
+  [ "$RESUME" = 1 ] || : > "$LOG"
+  say(){ echo "$(date '+%F %T')  $*" | tee -a "$LOG"; }
+
+  if [ -n "$(git status --porcelain)" ]; then
+    say "REFUSING: working tree is dirty; manifests would record a -dirty SHA"; exit 1
+  fi
+  case " $ORIGINS " in
+    *" O3 "*) if [ "${UNSEAL_O3:-0}" != 1 ]; then
+                say "REFUSING: O3 is the sealed final origin; set UNSEAL_O3=1 at the freeze"; exit 1
+              fi ;;
+  esac
+  for c in $CELLS; do
+    [ -f "configs/stride_${c}.yaml" ] || { say "REFUSING: no configs/stride_${c}.yaml"; exit 1; }
+  done
+
+  local SHA WT; SHA=$(git rev-parse HEAD); WT="${MAIN}/.worktrees/${SHA:0:12}"
+  if [ ! -d "$WT" ]; then
+    git worktree add --detach "$WT" "$SHA" >/dev/null 2>&1 \
+      || { say "REFUSING: could not create worktree $WT"; exit 1; }
+  fi
+  ln -sf "${MAIN}/data/processed/features.parquet" "${WT}/data/processed/features.parquet"
+  STRIDE_FROZEN=1 MAIN="$MAIN" SHA="$SHA" WT="$WT" ART="$ART" LOG="$LOG" \
+    ORIGINS="$ORIGINS" SEEDS="$SEEDS" CELLS="$CELLS" RESUME="$RESUME" EXTRA="$EXTRA" \
+    exec bash "${WT}/scripts/run_stride_study.sh"
+fi
+
+# ── frozen runner: executing the worktree copy at $SHA ──────────────────────
 say(){ echo "$(date '+%F %T')  $*" | tee -a "$LOG"; }
-
-if [ -n "$(git status --porcelain)" ]; then
-  say "REFUSING: working tree is dirty; manifests would record a -dirty SHA"
-  exit 1
+cd "$WT"
+if [ "$(git rev-parse HEAD)" != "$SHA" ] || [ -n "$(git status --porcelain)" ]; then
+  say "REFUSING: frozen worktree $WT is not a clean checkout of $SHA"; exit 1
 fi
-case " $ORIGINS " in
-  *" O3 "*) if [ "${UNSEAL_O3:-0}" != 1 ]; then
-              say "REFUSING: O3 is the sealed final origin; set UNSEAL_O3=1 at the freeze"
-              exit 1
-            fi ;;
-esac
-for c in $CELLS; do
-  [ -f "configs/stride_${c}.yaml" ] || { say "REFUSING: no configs/stride_${c}.yaml"; exit 1; }
-done
-
-SHA=$(git rev-parse HEAD)
-MAIN=$(pwd)
-PY="${MAIN}/.venv/bin/python"
-case "$ART" in /*) ;; *) ART="${MAIN}/${ART}" ;; esac
-case "$LOG" in /*) ;; *) LOG="${MAIN}/${LOG}" ;; esac
-WT="${MAIN}/.worktrees/${SHA:0:12}"
-if [ ! -d "$WT" ]; then
-  git worktree add --detach "$WT" "$SHA" >/dev/null 2>&1 || { say "REFUSING: could not create worktree $WT"; exit 1; }
-fi
-ln -sf "${MAIN}/data/processed/features.parquet" "${WT}/data/processed/features.parquet"
-if [ -n "$(git -C "$WT" status --porcelain)" ]; then
-  say "REFUSING: frozen worktree $WT is dirty"; exit 1
-fi
+local PY="${MAIN}/.venv/bin/python"
 say "STRIDE STUDY START  sha=${SHA}  worktree=${WT}  extra=[${EXTRA}]  origins=[${ORIGINS}]  seeds=[${SEEDS}]  cells=[${CELLS}]  resume=${RESUME}"
 
-n_ok=0; n_fail=0; n_skip=0
+local n_ok=0 n_fail=0 n_skip=0 SEED O C dir tag t0 rc el w
 for SEED in $SEEDS; do
   for O in $ORIGINS; do
     for C in $CELLS; do
@@ -85,9 +99,9 @@ for SEED in $SEEDS; do
       fi
       rm -rf "$dir"; mkdir -p "$dir"
       t0=$SECONDS
-      ( cd "$WT" && "$PY" -u scripts/train_stage1.py \
+      "$PY" -u scripts/train_stage1.py \
           --config "configs/stride_${C}.yaml" --origin "$O" --seed "$SEED" \
-          --artifacts-dir "$dir" $EXTRA ) >>"${dir}/run.log" 2>&1
+          --artifacts-dir "$dir" $EXTRA >>"${dir}/run.log" 2>&1
       rc=$?
       el=$((SECONDS - t0))
       if [ $rc -eq 0 ] && [ -f "${dir}/stage1_summary.json" ]; then
@@ -104,3 +118,6 @@ done
 
 say "STRIDE STUDY COMPLETE  ok=${n_ok}  failed=${n_fail}  skipped=${n_skip}"
 [ "$n_fail" -eq 0 ]
+}
+
+main "$@"
