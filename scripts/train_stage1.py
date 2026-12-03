@@ -28,11 +28,14 @@ import hashlib
 import json as _json
 from scipy import sparse
 
+from m5_baselines.data.splits import DEFAULT_ORIGIN, ORIGINS, rolling_origin_split
+from m5_baselines.evaluation.metrics import compute_wrmsse
 from m5_baselines.models.all_level_forecast import build_all_level_history
 from m5_baselines.models.future_covariates import SOURCE_COLS as FC_SOURCE_COLS
 from m5_baselines.models.mamba_global import MambaGlobalModel
 from m5_baselines.models.ssm_base import set_seed
-from run_mamba_ablation import _save_weights, _deep_merge
+from m5_baselines.provenance import git_sha, write_manifest
+from run_mamba_ablation import _assert_forecasts_usable, _save_weights, _deep_merge
 
 
 def distinct_aggregate_series(hist: pd.DataFrame, S, series_order) -> pd.DataFrame:
@@ -98,6 +101,8 @@ def main():
     ap.add_argument('--seed', type=int, default=42)
     ap.add_argument('--n-series', type=int, default=0, help='0 = all series')
     ap.add_argument('--epochs', type=int, default=0, help='0 = use config value')
+    ap.add_argument('--origin', default=DEFAULT_ORIGIN, choices=sorted(ORIGINS),
+                    help='rolling-origin test window (O3 = final, historical default)')
     ap.add_argument('--include-aggregates', action='store_true',
                     help='train on the distinct aggregate nodes too, so post-hoc '
                          'reconciliation has in-distribution aggregate base forecasts')
@@ -119,19 +124,17 @@ def main():
     log.info('Loading features …')
     f = pd.read_parquet(proc / 'features.parquet')
     f['date'] = pd.to_datetime(f['date'])
-    mx = int(f['d_int'].max())
-    test_days = list(range(mx - horizon + 1, mx + 1))
-    val_days = list(range(mx - 2 * horizon + 1, mx - horizon + 1))
-
     if args.n_series:
         keep = sorted(f['id'].unique())[:args.n_series]
         f = f[f['id'].isin(keep)]
         log.info(f'Subset: {len(keep)} series')
 
-    test_df = f[f['d_int'].isin(test_days)].copy()
-    val_df = f[f['d_int'].isin(val_days)].copy()
-    train_df = f[~f['d_int'].isin(test_days + val_days)].copy()
+    train_df, val_df, test_df, days = rolling_origin_split(f, horizon, args.origin)
+    log.info(f'Origin {days.origin}: test d_{days.test_days[0]}-{days.test_days[-1]}')
     log.info(f'Split — train {len(train_df):,} | val {len(val_df):,} | test {len(test_df):,}')
+    # For scoring, matching run_pipeline: bottom-level train history only,
+    # captured before any synthetic aggregate series are appended below.
+    train_bottom = train_df[['id', 'date', 'sales', 'sell_price']].copy()
 
     n_bottom_series = train_df['id'].nunique()
     if args.include_aggregates:
@@ -163,11 +166,32 @@ def main():
     wt = art / 'mamba_global_weights.pt'
     _save_weights(m, wt)
 
+    write_manifest(wt, seed=args.seed, config=config, variant='mamba_global',
+                   stage='stage1-weights', origin=days.origin)
+
     log.info('Predicting …')
     preds = m.predict(test_df)
+    _assert_forecasts_usable(preds, 'mamba_global')
     fc_path = art / 'mamba_global_forecasts.csv'
     preds.to_csv(fc_path, index=False)
+    write_manifest(fc_path, seed=args.seed, config=config, variant='mamba_global',
+                   stage='stage1', origin=days.origin)
     log.info(f'  Forecasts → {fc_path}  ({len(preds):,} rows, {preds.date.nunique()} dates)')
+
+    # Score at THIS origin: scales and dollar weights from the origin's own
+    # training history (bottom series only, aggregates excluded).
+    score = {}
+    if args.n_series:
+        log.info('Subset run: skipping WRMSSE (S matrix covers the full store)')
+    else:
+        S_full = sparse.load_npz(proc / 'S_matrix.npz')
+        order_full = _json.load(open(proc / 'series_ordering.json'))
+        levels = _json.load(open(proc / 'hierarchy_levels.json'))
+        r = compute_wrmsse(train_bottom, test_df[['id', 'date', 'sales']], preds,
+                           S_full, order_full, levels)
+        score = {'wrmsse': round(r['wrmsse'], 6), 'mean_rmsse': round(r['mean_rmsse'], 6),
+                 'per_level': {k: round(v, 6) for k, v in r['per_level'].items()}}
+        log.info(f'WRMSSE @ {days.origin} = {r["wrmsse"]:.5f}')
 
     # Weekly-phase check: the whole point of this configuration.
     act = test_df.groupby('date')['sales'].sum().sort_index()
@@ -178,16 +202,27 @@ def main():
     cb, kb = max(((float(np.corrcoef(a, np.roll(b, k))[0, 1]), k) for k in range(-6, 7)))
     log.info(f'PHASE CHECK  corr@0={c0:+.3f}  best={cb:+.3f} at shift {kb:+d}  (want shift 0)')
 
-    json.dump({'seed': args.seed, 'stride': m.stride,
+    # Written LAST: its presence is what marks a run complete (RESUME in
+    # scripts/run_stride_study.sh skips cells that have one).
+    summary_path = art / 'stage1_summary.json'
+    json.dump({'seed': args.seed, 'stride': m.stride, **score,
+               'git_sha': git_sha(), 'config': args.config,
                'include_aggregates': args.include_aggregates,
                'aggregate_oversample': args.aggregate_oversample if args.include_aggregates else 0,
                'future_covariates': m.future_cov_enabled,
                'epochs': m.epochs, 'n_series': int(f['id'].nunique()),
+               'origin': days.origin,
+               'test_days': [days.test_days[0], days.test_days[-1]],
+               'holdout_val': m.holdout_val,
+               'early_stopping': m.early_stop_enabled,
+               'epochs_run': len(m.val_curve_) or m.epochs,
+               'best_epoch': m.best_epoch_,
+               'val_curve': [round(v, 6) for v in m.val_curve_],
                'train_minutes': round(mins, 2),
                'corr_shift0': round(c0, 4), 'best_shift': kb,
                'corr_best': round(cb, 4)},
-              open(art / 'stage1_summary.json', 'w'), indent=2)
-    log.info(f'Summary → {art / "stage1_summary.json"}')
+              open(summary_path, 'w'), indent=2)
+    log.info(f'Summary → {summary_path}')
 
 
 if __name__ == '__main__':

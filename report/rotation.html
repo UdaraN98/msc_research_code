@@ -1,0 +1,655 @@
+<title>The Two-Day Rotation</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,600;1,6..72,400&family=Public+Sans:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+
+<style>
+  :root {
+    --paper:      #F7F8FA;
+    --surface:    #FFFFFF;
+    --ink:        #16202B;
+    --ink-soft:   #3D4C5C;
+    --muted:      #64748B;
+    --rule:       #DDE3EA;
+    --signal:     #0B7285;
+    --signal-dim: #E0F0F2;
+    --alert:      #B45309;
+    --alert-dim:  #FBEEE0;
+    --shadow:     0 1px 2px rgba(22,32,43,.06), 0 8px 24px rgba(22,32,43,.05);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --paper:      #101820;
+      --surface:    #17222D;
+      --ink:        #E8EDF2;
+      --ink-soft:   #B9C6D2;
+      --muted:      #8598AA;
+      --rule:       #2A3846;
+      --signal:     #4FC3D4;
+      --signal-dim: #14313A;
+      --alert:      #E9A257;
+      --alert-dim:  #33240F;
+      --shadow:     0 1px 2px rgba(0,0,0,.4), 0 8px 24px rgba(0,0,0,.3);
+    }
+  }
+  :root[data-theme="dark"] {
+    --paper:      #101820;
+    --surface:    #17222D;
+    --ink:        #E8EDF2;
+    --ink-soft:   #B9C6D2;
+    --muted:      #8598AA;
+    --rule:       #2A3846;
+    --signal:     #4FC3D4;
+    --signal-dim: #14313A;
+    --alert:      #E9A257;
+    --alert-dim:  #33240F;
+    --shadow:     0 1px 2px rgba(0,0,0,.4), 0 8px 24px rgba(0,0,0,.3);
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    background: var(--paper);
+    color: var(--ink);
+    font-family: "Public Sans", system-ui, -apple-system, sans-serif;
+    font-size: 17px;
+    line-height: 1.65;
+    margin: 0;
+    padding: 0 1.25rem 6rem;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .wrap { max-width: 61rem; margin: 0 auto; }
+  .col  { max-width: 38rem; }
+
+  /* ---------- masthead ---------- */
+  header { padding: 4.5rem 0 2.5rem; border-bottom: 1px solid var(--rule); }
+  .eyebrow {
+    font-family: "IBM Plex Mono", ui-monospace, monospace;
+    font-size: .7rem; font-weight: 500;
+    letter-spacing: .14em; text-transform: uppercase;
+    color: var(--muted);
+    display: flex; flex-wrap: wrap; gap: .5rem 1.1rem;
+    margin-bottom: 1.6rem;
+  }
+  h1 {
+    font-family: Newsreader, Georgia, serif;
+    font-weight: 400; font-size: clamp(2.6rem, 6vw, 4.1rem);
+    line-height: 1.04; letter-spacing: -.018em;
+    text-wrap: balance; margin: 0 0 1.1rem;
+  }
+  h1 em { font-style: italic; color: var(--signal); }
+  .standfirst {
+    font-size: 1.16rem; color: var(--ink-soft);
+    max-width: 34rem; margin: 0; text-wrap: pretty;
+  }
+
+  /* ---------- headline metric row ---------- */
+  .ledger {
+    display: grid; gap: 1px;
+    grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+    background: var(--rule);
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+    margin: 2.5rem 0 0;
+    overflow: hidden;
+  }
+  .ledger div { background: var(--surface); padding: 1.15rem 1.3rem; }
+  .ledger dt {
+    font-family: "IBM Plex Mono", monospace;
+    font-size: .66rem; letter-spacing: .1em; text-transform: uppercase;
+    color: var(--muted); margin: 0 0 .5rem;
+  }
+  .ledger dd {
+    margin: 0; font-family: Newsreader, Georgia, serif;
+    font-size: 1.95rem; line-height: 1;
+    font-variant-numeric: tabular-nums;
+  }
+  .ledger dd small {
+    display: block; font-family: "Public Sans", sans-serif;
+    font-size: .78rem; color: var(--muted); margin-top: .45rem;
+    line-height: 1.4;
+  }
+  .up   { color: var(--signal); }
+  .down { color: var(--alert); }
+
+  /* ---------- sections ---------- */
+  section { padding-top: 3.4rem; }
+  h2 {
+    font-family: Newsreader, Georgia, serif;
+    font-weight: 600; font-size: 1.72rem; letter-spacing: -.01em;
+    margin: 0 0 .3rem; text-wrap: balance;
+  }
+  .kicker {
+    font-family: "IBM Plex Mono", monospace;
+    font-size: .68rem; letter-spacing: .13em; text-transform: uppercase;
+    color: var(--signal); margin: 0 0 .55rem;
+  }
+  p { margin: 0 0 1.05rem; }
+  .col p:last-child { margin-bottom: 0; }
+  strong { font-weight: 700; }
+  code {
+    font-family: "IBM Plex Mono", monospace; font-size: .87em;
+    background: var(--signal-dim); color: var(--ink);
+    padding: .1em .38em; border-radius: 2px;
+  }
+
+  /* ---------- figure ---------- */
+  figure { margin: 2rem 0 0; }
+  figure svg {
+    width: 100%; height: auto; display: block;
+    background: var(--surface);
+    border: 1px solid var(--rule); border-radius: 3px;
+  }
+  figcaption {
+    font-size: .87rem; color: var(--muted);
+    margin-top: .7rem; max-width: 38rem;
+  }
+
+  /* ---------- tables ---------- */
+  .scroll { overflow-x: auto; margin: 1.6rem 0 0; }
+  table {
+    width: 100%; border-collapse: collapse;
+    font-size: .93rem; font-variant-numeric: tabular-nums;
+  }
+  caption {
+    text-align: left; font-family: "IBM Plex Mono", monospace;
+    font-size: .68rem; letter-spacing: .1em; text-transform: uppercase;
+    color: var(--muted); padding-bottom: .7rem;
+  }
+  th {
+    text-align: left; font-weight: 500; font-size: .7rem;
+    letter-spacing: .08em; text-transform: uppercase; color: var(--muted);
+    padding: 0 1rem .55rem 0; border-bottom: 1px solid var(--rule);
+    white-space: nowrap;
+  }
+  td {
+    padding: .62rem 1rem .62rem 0;
+    border-bottom: 1px solid var(--rule); color: var(--ink-soft);
+  }
+  td:first-child { color: var(--ink); }
+  th.num, td.num { text-align: right; padding-right: 0; }
+  tr.mark td { background: var(--signal-dim); color: var(--ink); font-weight: 500; }
+  tr.dim td { color: var(--muted); }
+  .mono { font-family: "IBM Plex Mono", monospace; font-size: .88em; }
+
+  /* ---------- findings ---------- */
+  .findings { display: grid; gap: 1px; background: var(--rule);
+              border: 1px solid var(--rule); border-radius: 3px;
+              margin-top: 1.8rem; overflow: hidden; }
+  .finding { background: var(--surface); padding: 1.5rem 1.6rem; }
+  .fhead { display: flex; align-items: baseline; gap: .8rem;
+           flex-wrap: wrap; margin-bottom: .55rem; }
+  .fhead h3 {
+    font-family: Newsreader, Georgia, serif; font-weight: 600;
+    font-size: 1.14rem; margin: 0; letter-spacing: -.005em;
+  }
+  .chip {
+    font-family: "IBM Plex Mono", monospace; font-size: .62rem;
+    letter-spacing: .11em; text-transform: uppercase;
+    padding: .2em .55em; border-radius: 2px; white-space: nowrap;
+  }
+  .chip-ok   { background: var(--signal-dim); color: var(--signal); }
+  .chip-open { background: var(--alert-dim);  color: var(--alert); }
+  .finding p { font-size: .95rem; color: var(--ink-soft); margin: 0; }
+  .finding p + p { margin-top: .7rem; }
+
+  /* ---------- callout ---------- */
+  .callout {
+    border-left: 2px solid var(--alert);
+    background: var(--alert-dim);
+    padding: 1.25rem 1.4rem; border-radius: 0 3px 3px 0;
+    margin: 1.8rem 0 0;
+  }
+  .callout p { font-size: .95rem; margin: 0; color: var(--ink); }
+  .callout p + p { margin-top: .7rem; }
+
+  footer {
+    margin-top: 4rem; padding-top: 1.6rem;
+    border-top: 1px solid var(--rule);
+    font-size: .85rem; color: var(--muted);
+  }
+  a { color: var(--signal); }
+  a:focus-visible, :focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+
+<div class="wrap">
+
+<header>
+  <div class="eyebrow">
+    <span>M5 · CA_1 · horizon 28</span>
+    <span>Seed 42</span>
+    <span>31 Aug 2026</span>
+  </div>
+  <h1>A two-day rotation was <em>hiding the result</em></h1>
+  <p class="standfirst">
+    Supervision update. I found a bug in the SSM pipeline: every forecast was
+    emitted two days out of phase with the weekly cycle. I have fixed it and
+    re-run the benchmark. The corrected model moves from worst in the table to
+    parity with LightGBM — and the hierarchical reconciliation work built on top
+    of it no longer has a job.
+  </p>
+
+  <dl class="ledger">
+    <div>
+      <dt>Mamba, as published</dt>
+      <dd class="down">1.2821<small>WRMSSE, phase bug present</small></dd>
+    </div>
+    <div>
+      <dt>Mamba, corrected</dt>
+      <dd class="up">0.4914<small>mean of 3 seeds, ±0.0041 — a 62% reduction</small></dd>
+    </div>
+    <div>
+      <dt>LightGBM</dt>
+      <dd>0.4946<small>48 engineered features</small></dd>
+    </div>
+    <div>
+      <dt>Verdict</dt>
+      <dd>Parity<small>Seed range brackets LightGBM; no seed is a significant win</small></dd>
+    </div>
+  </dl>
+</header>
+
+<section>
+  <div class="col">
+    <p class="kicker">Summary</p>
+    <h2>What I did, and what it changes</h2>
+    <p>
+      Investigating why the SSM family trailed LightGBM so badly at aggregate
+      levels, I found the models were not under-performing — they were correct
+      but rotated. Fixing the cause required two changes that had to land
+      together, then a full retrain. I also re-ran the reconciliation study on
+      the corrected model, since its earlier conclusions rested on the buggy one.
+    </p>
+    <p>
+      Three things follow, in descending order of confidence: the fix is real and
+      significant; hierarchical reconciliation adds nothing once the backbone is
+      correct; and the published ablation has a reproducibility problem I have
+      not yet explained. The last of these is the reason I would hold the
+      ablation chapter rather than revise it.
+    </p>
+  </div>
+</section>
+
+<section>
+  <div class="col">
+    <p class="kicker">Mechanism</p>
+    <h2>Day-of-week was encoded by position, not by calendar</h2>
+    <p>
+      <code>STRIDE = 7</code> emitted one training window per week, so every
+      window's context ended on the same weekday. With no calendar features
+      anywhere in the input, the only way the network could represent weekly
+      seasonality was <strong>positionally</strong> — output slot <em>j</em>
+      learning a fixed weekday.
+    </p>
+    <p>
+      At inference the context ends elsewhere in the week, rotating the whole
+      forecast by <code>(1731 − 56) mod 7 = 2</code> days. Predicted from the
+      arithmetic: 2. Measured optimum correction: −2.
+    </p>
+  </div>
+
+  <figure>
+    <svg viewBox="0 0 860 330" role="img" aria-label="Day-of-week profile of the CA_1 store total: actuals peak Saturday and Sunday, while the uncorrected model peaks Monday and Tuesday — an inverted weekly cycle.">
+      <text x="24" y="30" font-family="IBM Plex Mono, monospace" font-size="11" letter-spacing="1.4" fill="currentColor" opacity=".55">STORE TOTAL BY WEEKDAY — TEST HORIZON</text>
+
+      <g font-family="IBM Plex Mono, monospace" font-size="11" fill="currentColor" opacity=".45">
+        <text x="24" y="70">6500</text><text x="24" y="150">5000</text><text x="24" y="230">3500</text>
+      </g>
+      <g stroke="currentColor" opacity=".14">
+        <line x1="72" y1="66" x2="836" y2="66"/>
+        <line x1="72" y1="146" x2="836" y2="146"/>
+        <line x1="72" y1="226" x2="836" y2="226"/>
+      </g>
+
+      <!-- actual: 4673 4088 3982 3930 4690 5994 6151  -> y = 226 - (v-3500)/1500*80 -->
+      <polyline fill="none" stroke="currentColor" stroke-width="2.5" opacity=".75"
+        points="126,163 226,194 326,200 426,203 526,162 626,93 726,85"/>
+      <!-- model (uncorrected): 6036 5839 4604 4111 4056 4149 4917 -->
+      <polyline fill="none" stroke="#B45309" stroke-width="2.5" stroke-dasharray="6 4"
+        points="126,91 226,101 326,167 426,193 526,196 626,191 726,150"/>
+
+      <g fill="currentColor">
+        <circle cx="626" cy="93" r="4"/><circle cx="726" cy="85" r="4"/>
+      </g>
+      <g fill="#B45309">
+        <circle cx="126" cy="91" r="4"/><circle cx="226" cy="101" r="4"/>
+      </g>
+
+      <g font-family="IBM Plex Mono, monospace" font-size="12" fill="currentColor" opacity=".6" text-anchor="middle">
+        <text x="126" y="256">Mon</text><text x="226" y="256">Tue</text>
+        <text x="326" y="256">Wed</text><text x="426" y="256">Thu</text>
+        <text x="526" y="256">Fri</text><text x="626" y="256">Sat</text>
+        <text x="726" y="256">Sun</text>
+      </g>
+
+      <g font-family="Public Sans, sans-serif" font-size="12.5">
+        <line x1="126" y1="290" x2="158" y2="290" stroke="currentColor" stroke-width="2.5" opacity=".75"/>
+        <text x="166" y="294" fill="currentColor" opacity=".75">Actual — weekend peak</text>
+        <line x1="386" y1="290" x2="418" y2="290" stroke="#B45309" stroke-width="2.5" stroke-dasharray="6 4"/>
+        <text x="426" y="294" fill="#B45309">Model — peaks Mon/Tue instead</text>
+      </g>
+    </svg>
+    <figcaption>
+      The weekly cycle is not damped, it is rotated. Weekend/weekday ratio:
+      actual 1.42, model 0.92. Aggregate correlation with actuals was −0.13 at
+      shift 0 and +0.93 at shift −2. LightGBM, which has explicit calendar
+      features, was unaffected — which is how we know the evaluation harness
+      itself was correct.
+    </figcaption>
+  </figure>
+</section>
+
+<section>
+  <div class="col">
+    <p class="kicker">Correction</p>
+    <h2>Two changes, landed together</h2>
+    <p>
+      Breaking the phase lock alone would have made things <em>worse</em>: the
+      model captured weekly seasonality strongly (corr 0.93 once aligned) purely
+      from window position. Randomising the phase without supplying a calendar
+      removes its only day-of-week channel. So <code>stride = 5</code> and
+      horizon-aligned known-future covariates had to ship together.
+    </p>
+  </div>
+
+  <div class="scroll">
+    <table>
+      <caption>Full 28-day horizon · seed 42</caption>
+      <thead>
+        <tr><th>Model</th><th class="num">WRMSSE</th><th class="num">Seed 42</th><th class="num">Seed 1</th><th class="num">Seed 7</th><th class="num">Level 1</th></tr>
+      </thead>
+      <tbody>
+        <tr class="mark"><td>Mamba + phase fix</td><td class="num">0.4914 ± 0.0041</td><td class="num">0.4867</td><td class="num">0.4941</td><td class="num">0.4935</td><td class="num">0.2966</td></tr>
+        <tr><td>LightGBM</td><td class="num">0.4946</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">0.2907</td></tr>
+        <tr><td>Clustered LSTM</td><td class="num">0.7601</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">0.7298</td></tr>
+        <tr class="dim"><td>F2 TreeScan — previous best</td><td class="num">0.8510</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">0.8659</td></tr>
+        <tr class="dim"><td>Mamba — as published</td><td class="num">1.2821</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">1.4982</td></tr>
+        <tr class="dim"><td>N-BEATS</td><td class="num">1.6016</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">1.9528</td></tr>
+        <tr class="dim"><td>ETS + MinTrace</td><td class="num">2.5895</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">0.4915</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="callout">
+    <p>
+      <strong>The covariates carry the model.</strong> Zeroing the covariate head
+      at inference — weights otherwise identical — takes WRMSSE from 0.4896 to
+      <strong>3.5197</strong>. Once <code>stride = 5</code> removes the positional
+      shortcut, calendar is the only channel for weekly seasonality, so a silent
+      failure there is catastrophic rather than degrading.
+    </p>
+    <p>
+      It failed silently twice during this work: a covariate table that did not
+      span the forecast horizon and clamped all 28 days to one weekday, and a
+      stale forecast file written by a training process that had loaded the
+      pre-fix code at launch. Both produced plausible numbers.
+    </p>
+  </div>
+</section>
+
+<section>
+  <div class="col">
+    <p class="kicker">Consequence</p>
+    <h2>No reconciliation method beats doing nothing</h2>
+    <p>
+      With a correctly-phased backbone, the reconciliation work package no longer
+      has a job. One post-hoc method ties bottom-up; every other method — post-hoc
+      or trainable — is worse, most of them significantly.
+    </p>
+  </div>
+
+  <div class="scroll">
+    <table>
+      <caption>Reconciliation study · mean ± std over seeds 42, 1, 7</caption>
+      <thead>
+        <tr><th>Arm</th><th>Method</th><th class="num">WRMSSE</th><th class="num">Rel. std</th><th>Against bottom-up</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>post-hoc</td><td>wls_var</td><td class="num">0.4876 ± 0.0092</td><td class="num">1.9%</td><td>Tie — flips sign across seeds</td></tr>
+        <tr class="mark"><td>post-hoc</td><td>bottom-up — no reconciliation</td><td class="num">0.4914 ± 0.0041</td><td class="num">0.8%</td><td>Baseline</td></tr>
+        <tr><td>post-hoc</td><td>mint_shrink</td><td class="num">0.5398 ± 0.0044</td><td class="num">0.8%</td><td>Worse</td></tr>
+        <tr><td>post-hoc</td><td>wls_struct</td><td class="num">0.6318 ± 0.0651</td><td class="num">10.3%</td><td>Worse, p &lt; 0.001 all seeds</td></tr>
+        <tr><td>post-hoc</td><td>ols</td><td class="num">0.7412 ± 0.1078</td><td class="num">14.5%</td><td>Worse, p &lt; 0.001 all seeds</td></tr>
+        <tr class="dim"><td>trainable</td><td>wrmsse / levelwise_wls</td><td class="num">0.8650 ± 0.0141</td><td class="num">1.6%</td><td>Worse</td></tr>
+        <tr class="dim"><td>trainable</td><td>levelwise</td><td class="num">0.8859 ± 0.0237</td><td class="num">2.7%</td><td>Worse</td></tr>
+        <tr class="dim"><td>trainable</td><td>projection_ols</td><td class="num">0.8920 ± 0.0033</td><td class="num">0.4%</td><td>Worse</td></tr>
+        <tr class="dim"><td>trainable</td><td>sharq_inspired</td><td class="num">1.2759 ± 0.0175</td><td class="num">1.4%</td><td>Worse</td></tr>
+        <tr class="dim"><td>trainable</td><td>diff_mint_log</td><td class="num">1.6023 ± 0.0382</td><td class="num">2.4%</td><td>Worse</td></tr>
+        <tr class="dim"><td>trainable</td><td>erm</td><td class="num">1.8040 ± 0.0703</td><td class="num">3.9%</td><td>Worse</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="col" style="margin-top:1.8rem">
+    <p>
+      Post-hoc methods rank precisely by how much they trust the aggregate
+      forecasts: <code>ols</code> weights every node equally and is worst,
+      <code>wls_var</code> down-weights by inverse variance and ties. The same
+      ordering appears in stability — <code>ols</code> and <code>wls_struct</code>
+      are the only seed-unstable entries in the table, at 14.5% and 10.3%
+      relative standard deviation. Reconciliation can only add value if aggregate
+      forecasts carry information the bottom level lacks, and here they do not.
+    </p>
+    <p>
+      <code>wls_var</code> has the lower mean but is twice as variable as
+      bottom-up and beats it on only two of three seeds, never significantly.
+      Across six comparisons it is a tie, not an improvement.
+    </p>
+    <p>
+      Trainable Stage-2 lands at ~0.87 whether Stage-1 was 1.2821 or 0.4914. A
+      2.6× better starting point buys about 2%. It is overwriting the forecast,
+      not refining it — consistent with fine-tuning on a single 28-day window.
+    </p>
+  </div>
+
+  <div class="callout" style="border-left-color:var(--signal);background:var(--signal-dim)">
+    <p>
+      <strong>One caveat on the significance tests.</strong> The Diebold-Mariano
+      test as configured compares <em>bottom-level</em> forecasts only. At that
+      level bottom-up and trainable Stage-2 are effectively tied (RMSSE 0.7538 vs
+      0.7516 on seed 1) — the entire WRMSSE gap is aggregate coherence, which the
+      test never sees. It is therefore well aligned for post-hoc methods, which
+      modify bottom forecasts directly, and misleading for trainable ones, where
+      it can report "significantly better" for a method that is far worse on the
+      reported metric. It should be re-run on per-level scaled errors before any
+      of its p-values are quoted for the trainable arm.
+    </p>
+  </div>
+</section>
+
+<section>
+  <div class="col">
+    <p class="kicker">Reproducibility work package</p>
+    <h2>Rebuilding the ablation on a single code state</h2>
+    <p>
+      The provenance failure above is not fixable by re-reading the old numbers,
+      so the ablation is being regenerated from a cleared cache under one commit.
+      The machinery for that is now in place and verified; the run itself is not
+      finished.
+    </p>
+  </div>
+
+  <div class="scroll">
+    <table>
+      <caption>Task 1 &mdash; regenerate the ablation from a cleared cache</caption>
+      <thead>
+        <tr><th>Item</th><th>Status</th><th>Evidence</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Clear caches on <code>--force</code></td><td>Done</td><td>14/14 cleared; ignoring them was insufficient, the accumulation step globs them back</td></tr>
+        <tr><td>Re-seed per variant</td><td>Done</td><td>variant order previously affected results</td></tr>
+        <tr><td>Provenance manifests + loader guard</td><td>Done</td><td>refuses a planted foreign-SHA artefact; override warns loudly</td></tr>
+        <tr><td>Aliased-loss test on the real d&sup2;</td><td>Done</td><td>1.28285 = 1.28285 to 5&nbsp;dp</td></tr>
+        <tr><td>Regenerate seeds 42, 1, 7</td><td><strong>Blocked</strong></td><td>see below</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="col" style="margin-top:1.8rem">
+    <p>
+      Three further defects surfaced while building this, none of which unit
+      tests could see &mdash; each needed the full
+      <code>config &rarr; train &rarr; predict</code> path. A validation pass
+      built raw one-dimensional context regardless of input mode, crashing any
+      feature-mode model that trained from scratch. A base model reported itself
+      <em>ready</em> whenever its network object existed, so a run that crashed
+      mid-training fed three dependent variants a half-trained model that had
+      never been saved, and their numbers entered the results table looking
+      entirely normal. And <code>try_compile</code> could not honour its own
+      fallback contract, because <code>torch.compile</code> is lazy: failures
+      surface on the first forward pass, not where the error was being caught.
+    </p>
+    <p>
+      Separately, there is no performance headroom on this hardware. Measured at
+      training shapes: mixed precision gives 1.01&times; (noise), and
+      <code>torch.compile</code> fails outright &mdash; inductor cannot build
+      Metal kernels on this build. This contradicts the Phase&nbsp;0 report in
+      Part&nbsp;II, which records compilation recovering the parallel-scan gap.
+    </p>
+  </div>
+
+  <div class="callout">
+    <p>
+      <strong>Why the regeneration is blocked.</strong> To keep the run
+      affordable I cut Stage&nbsp;1 from 30 epochs to 10, justified by its
+      validation curve: training loss fell 5.8% while validation improved 1.9%
+      and then oscillated in noise. That reasoning was sound about Stage&nbsp;1
+      and wrong about the run, because Stage&nbsp;2 fine-tunes full-batch on top
+      of those weights and a less-converged backbone makes that step diverge.
+      Four of ten variants produced <strong>entirely NaN forecasts</strong>.
+    </p>
+    <p>
+      The evidence is unambiguous: <code>levelwise_wls</code> opens at loss 21.4
+      where <code>wrmsse</code> &mdash; the algebraically identical objective
+      &mdash; opens at 2.09, then goes NaN at epoch&nbsp;2. On 30-epoch weights
+      those two are byte-identical. So the ablation needs a Stage&nbsp;1 budget
+      sufficient for Stage&nbsp;2 stability; 30 works, 10 does not, and the
+      threshold between them is not yet known.
+    </p>
+  </div>
+</section>
+
+<section>
+  <div class="col">
+    <p class="kicker">Status of each finding</p>
+    <h2>What is settled and what is not</h2>
+  </div>
+
+  <div class="findings">
+    <div class="finding">
+      <div class="fhead"><h3>The phase bug and its correction</h3><span class="chip chip-ok">Confirmed</span></div>
+      <p>
+        Predicted offset matches measured offset exactly. All three seeds now
+        reach <code>best_shift = 0</code> with correlation above 0.96, against
+        −0.13 before. At 0.8% relative standard deviation this is the most
+        seed-stable result in the project. The gap to LightGBM is not
+        significant on any seed.
+      </p>
+    </div>
+    <div class="finding">
+      <div class="fhead"><h3>Reconciliation adds nothing here</h3><span class="chip chip-ok">Confirmed</span></div>
+      <p>
+        Confirmed on all three seeds. Bottom-up is statistically indistinguishable
+        from the best post-hoc method — which beats it on two seeds and loses on
+        one — and significantly better than every other method at p &lt; 0.001.
+        Every trainable Stage-2 loss is far worse.
+      </p>
+    </div>
+    <div class="finding">
+      <div class="fhead"><h3>The ablation table predates its own code</h3><span class="chip chip-ok">Explained</span></div>
+      <p>
+        <code>wrmsse</code> and <code>levelwise_wls</code> are the same function
+        on this data — they differ only by a clip that never activates (0 of
+        9,180 series reach it; <code>max|w − 1/d²| = 0.0</code>). Yet the
+        published table reports them <strong>28% apart</strong>: 0.9038 and
+        1.16415.
+      </p>
+      <p>
+        Re-running both under the published conditions, plus one objective
+        repeated as a determinism check, gives <strong>0.90945 in all three
+        runs</strong> — identical in every column. Measured noise floor:
+        <strong>0.00000</strong>. The harness is deterministic, so the spread
+        was never nondeterminism.
+      </p>
+      <p>
+        The cause is provenance. Those forecasts were written on 10 June, four
+        days before the ablation code was first committed on 14 June — so they
+        came from a version that no longer exists. The ablation
+        <strong>skips any variant whose forecast cache is present</strong>, so
+        they were never regenerated; they were carried forward into every later
+        table, including the August master results. The published table is a
+        merge of outputs spanning two months and multiple code states, not one
+        experiment.
+      </p>
+    </div>
+    <div class="finding">
+      <div class="fhead"><h3>Every seed wanted a different epoch count</h3><span class="chip chip-open">Open</span></div>
+      <p>
+        Validation loss, added during this work, shows the three seeds behaving
+        quite differently under identical settings: seed 42 improved to the last
+        epoch, seed 7 plateaued at epoch 9, and seed 1 reached its optimum at
+        epoch 3 then overfit for the remaining twelve — ending 26% above its best.
+      </p>
+      <p>
+        A fixed 15-epoch schedule is therefore right on average and wrong
+        per-seed, and seed 1's result is a floor rather than a fair reading.
+        Early stopping on validation would remove the confound and cost nothing.
+        Training loss alone showed none of this — it fell smoothly for all three.
+      </p>
+    </div>
+    <div class="finding">
+      <div class="fhead"><h3>Stage-2 stability depends on the Stage-1 budget</h3><span class="chip chip-open">Open</span></div>
+      <p>
+        Cutting Stage&nbsp;1 to 10 epochs makes Stage&nbsp;2 diverge: four of ten
+        reconciliation variants produce entirely NaN forecasts, while the same
+        variants are stable on 30-epoch weights. Stage&nbsp;1's own validation
+        curve gives no warning &mdash; it plateaus by epoch 8 and looks converged.
+      </p>
+      <p>
+        This is a constraint on every future experiment that trains a cheaper
+        backbone, and it is not documented anywhere in the existing work. The
+        stable threshold between 10 and 30 epochs is not yet known.
+      </p>
+    </div>
+    <div class="finding">
+      <div class="fhead"><h3>CA_1 collapses the metric</h3><span class="chip chip-open">Open</span></div>
+      <p>
+        Levels 1/2/3, 4/6/8, 5/7/9 and 10/11/12 are duplicates in a single-store
+        subset, so the 12-level WRMSSE is really four distinct groups counted three
+        times each — 25% of the headline number rests on one series. Only 11
+        genuinely distinct aggregate series exist, which is likely too few to
+        support a post-hoc reconciliation study at all.
+      </p>
+    </div>
+  </div>
+
+  <div class="callout" style="border-left-color:var(--alert)">
+    <p>
+      <strong>The ablation needs regenerating, not revising.</strong> Its rows
+      were computed across two months and multiple code states, and the caching
+      that made it cheap to extend is exactly what stopped stale rows being
+      recomputed. No figure in it — the F1-versus-F2 comparison at p = 0.0002
+      included — can be attributed to the code in the repository.
+    </p>
+    <p>
+      The fix is mechanical: delete the cached forecasts and re-run with
+      <code>--force</code>, so every row comes from one code state. That is worth
+      doing regardless of the phase fix, and it is the one item here I would
+      treat as blocking for the thesis.
+    </p>
+  </div>
+</section>
+
+<footer>
+  Complete: Stage-1 retrains for seeds 42, 1 and 7 at 15 epochs with per-epoch
+  validation loss, each followed by a full reconciliation study — 13 hours, no
+  failures. Outstanding: regenerate the ablation from a cleared cache, add early
+  stopping, and re-scope the Diebold-Mariano test to per-level scaled errors.
+  Sources: <span class="mono">PHASE0_FINDINGS.md</span>,
+  <span class="mono">STAGE1_RESULTS.md</span>,
+  <span class="mono">RECONCILIATION_RESULTS.md</span>.
+</footer>
+
+</div>

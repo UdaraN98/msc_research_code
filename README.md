@@ -114,6 +114,40 @@ uv run python scripts/aggregate_seeds.py --seeds 42 1 7
 - Writes `mamba_ablation_results.{csv,md}` (per-level WRMSSE for all 12
   variants) and `mamba_ablation_dm_tests.csv` (pairwise Diebold-Mariano tests).
 
+#### Reproducible regeneration (one process per variant)
+
+Running the whole sweep in a single interpreter is **not** reproducible. The
+first regeneration attempt did exactly that and produced entirely-NaN forecasts
+for every variant from the sixth onward, while the first five came out clean —
+the variants that failed were not the ones with unstable objectives, they were
+the ones that ran late. Re-seeding per variant resets RNG but not allocator or
+library state, so a variant running sixth is not running under the same
+conditions as one running first.
+
+For any result that has to be attributable to a single commit, use the isolated
+flow instead, which gives each row its own interpreter:
+
+```bash
+# Stage-1 base models only (mamba_global, mamba_feat), then exit
+uv run python scripts/run_mamba_ablation.py --seed 42 --stage1-only
+
+# one variant, in its own process — raw arm, then feature arm
+uv run python scripts/run_mamba_ablation.py --seed 42 --only levelwise_wls
+uv run python scripts/run_mamba_ablation.py --seed 42 --only feat:wrmsse
+
+# once every variant is on disk: accumulate, score, write the table
+uv run python scripts/run_mamba_ablation.py --seed 42
+
+# all of the above for seeds 42, 1, 7, with a clean-SHA guard and health check
+./scripts/run_task1_regeneration.sh
+```
+
+`scripts/check_regen_health.py artifacts/regen/seed_42` verifies afterwards that
+every variant is present, none is NaN, and all provenance manifests agree on one
+git SHA. Two guards now make the original failure loud rather than silent:
+Stage-2 refuses to step an optimiser on a non-finite loss, and no forecast
+containing NaN can be written to the cache.
+
 `aggregate_seeds.py` reads `artifacts/seed_{42,1,7}/mamba_ablation_*` and
 writes seed-aggregated confidence-interval tables to `artifacts/`:
 `multi_seed_leaderboard.{csv,md}`, `multi_seed_level_wrmsse.{csv,md}`,

@@ -1,0 +1,18 @@
+{
+  "periods": [
+    7,
+    12,
+    24
+  ],
+  "seeds": [
+    0,
+    1,
+    2
+  ],
+  "steps": 3000,
+  "n_series": 200,
+  "n_cycles": 60,
+  "threads": 3,
+  "out": "artifacts/synthetic",
+  "quick": false
+}

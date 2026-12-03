@@ -88,6 +88,8 @@ from m5_baselines.models.mamba_recon import MambaDiffReconModel
 from m5_baselines.models.mamba_treescan import MambaTreeScanModel
 from m5_baselines.models.mamba_recon_feat import MambaReconFeatModel
 from m5_baselines.models.ssm_base import set_seed
+from m5_baselines.provenance import (write_manifest, check_provenance,
+                                     git_sha as _prov_sha, config_hash as _prov_hash)
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s  %(levelname)s  %(message)s')
 log = logging.getLogger(__name__)
@@ -137,6 +139,26 @@ def _copy_model_state(src, dst):
         dst.feat_mean_ = dict(src.feat_mean_)
         dst.feat_std_ = dict(src.feat_std_)
         dst.feat_history_ = src.feat_history_.copy() if src.feat_history_ is not None else None
+
+
+def _assert_forecasts_usable(preds: pd.DataFrame, variant: str) -> None:
+    """Refuse to cache a forecast frame that is wholly or mostly NaN.
+
+    An all-NaN CSV is indistinguishable from missing data downstream: the
+    accumulation step globs it back in, WRMSSE reports a blank, and the row
+    still appears in the results table. Four of ten variants entered the table
+    that way in the first regeneration attempt.
+    """
+    col = 'point_forecast'
+    if col not in preds.columns:
+        raise RuntimeError(f'{variant}: forecast frame has no {col} column')
+    nan_frac = float(preds[col].isna().mean())
+    if nan_frac > 0:
+        raise RuntimeError(
+            f'{variant}: {nan_frac:.1%} of {col} values are NaN '
+            f'({preds[col].isna().sum():,}/{len(preds):,} rows). Refusing to write '
+            'the cache -- a NaN forecast scores as missing data, not as a failure.'
+        )
 
 
 def _save_weights(model, path: Path):
@@ -237,18 +259,29 @@ def _run_dm_tests(model_preds: dict, test_bottom: pd.DataFrame) -> list:
 
 def _ensure_base_weights(model, wt_path: Path, fc_path: Path, train_fn, force: bool) -> bool:
     """
-    Train or load a base model, ensuring weights are in memory.
+    Is this base model safe for dependent variants to build on?
 
-    Returns True if model is ready (net set), False on failure.
+    Readiness requires BOTH a net in memory AND weights persisted to disk.
+    Checking `model.net is not None` alone is not enough: fit() builds the net
+    before training, so a run that crashes mid-training leaves a populated
+    `net` holding partially-trained weights that were never saved. Dependent
+    variants then proceed on it and produce plausible-looking numbers with
+    nothing in the results table indicating the base model failed.
+
+    Observed for real: mamba_feat crashed in its validation pass after one
+    epoch, wrote no weights, and all three mamba_recon_feat_* variants ran on
+    the half-trained net regardless.
     """
-    if model.net is not None:
-        return True
-    if not force and wt_path.exists():
-        try:
-            return True
-        except Exception:
-            return False
-    return False
+    if model.net is None:
+        return False
+    if not wt_path.exists():
+        log.error(
+            f'  {wt_path.name} missing though a net is in memory — base model '
+            'training did not complete. Refusing to run dependent variants on '
+            'partially-trained weights.'
+        )
+        return False
+    return True
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -270,7 +303,11 @@ def _deep_merge(base: dict, override: dict) -> dict:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
-    parser.add_argument('--force', action='store_true', help='Ignore all caches and retrain from scratch')
+    parser.add_argument('--force', action='store_true', help='Clear all caches and retrain from scratch')
+    parser.add_argument('--allow-mixed-provenance', action='store_true',
+                        help='Merge cached results produced by a different code state. '
+                             'The resulting table will not be reproducible from any '
+                             'single commit; a loud warning is printed.')
     parser.add_argument('--seed', type=int, default=42, help='Random seed (selects artifacts/seed_{seed}/)')
     parser.add_argument('--artifacts-dir', default='artifacts', help='Base artifacts directory (default: artifacts)')
     parser.add_argument(
@@ -283,6 +320,21 @@ def main():
         help='Optional experiment config to deep-merge on top of configs/default.yaml. '
              'Only keys present in the experiment file are overridden; everything else '
              'inherits the default. Example: configs/exp_A_p1.3.yaml',
+    )
+    parser.add_argument(
+        '--only', default=None, metavar='VARIANT',
+        help='Run exactly one Stage-2 variant, then exit before accumulation and '
+             'scoring. Raw-arm method name (e.g. levelwise_wls) or feat:METHOD for '
+             'the feature arm (e.g. feat:wrmsse). Intended for per-variant process '
+             'isolation: re-seeding cannot reset allocator or library state, so a '
+             'variant run after nine others is not running under the same conditions '
+             'as the first. One interpreter per variant makes each row independent of '
+             'the order it was produced in.',
+    )
+    parser.add_argument(
+        '--stage1-only', action='store_true',
+        help='Train/predict the Stage-1 base models (mamba_global, mamba_feat), then '
+             'exit before Stage 2. Pairs with --only for the isolated flow.',
     )
     args = parser.parse_args()
 
@@ -320,10 +372,60 @@ def main():
             extra_variant_names[requested] = variant_name
             log.info(f'  Extra Stage-2 variant requested via --config: {requested} -> {variant_name}')
 
+    # Resolved before the Stage-1 phases so they can tell which base model this
+    # invocation actually needs: a feature-arm variant must never trigger a
+    # mamba_global retrain (1.5 h) it has no use for, and vice versa.
+    only_raw, only_feat = None, None
+    if args.only:
+        if args.only.startswith('feat:'):
+            only_feat = args.only.split(':', 1)[1]
+            if only_feat not in FEAT_RECON_METHODS:
+                raise SystemExit(f'--only feat:{only_feat!r} unknown; '
+                                 f'feature arm supports {FEAT_RECON_METHODS}')
+        else:
+            only_raw = args.only
+            allowed = RECON_METHODS + extra_recon_methods
+            if only_raw not in allowed:
+                raise SystemExit(f'--only {only_raw!r} unknown; raw arm supports {allowed}')
+        log.info(f'--only: restricted to {args.only}')
+
+    # ── Resolved-config banner ───────────────────────────────────────────────
+    # Print what is ACTUALLY active before a multi-hour run. Two flags in this
+    # project have silently failed to reach the model (a dead scan_mode key,
+    # and an allow-list config forwarder that dropped whole sections), each
+    # costing a full run.
+    _mg = config.get('models', {}).get('mamba_global', {})
+    log.info('══ Resolved run configuration ' + '═' * 48)
+    log.info(f'  git SHA           : {_prov_sha()}')
+    log.info(f'  seed              : {args.seed}   force={args.force}   '
+             f'allow_mixed_provenance={args.allow_mixed_provenance}')
+    log.info(f'  config hash       : {_prov_hash(config)}')
+    log.info(f'  stride            : {config.get("train", {}).get("stride", 7)}')
+    log.info(f'  future_covariates : {config.get("future_covariates", {}).get("enabled", False)}')
+    log.info(f'  phase_aligned     : {config.get("inference", {}).get("phase_aligned", False)}')
+    log.info(f'  loss              : {config.get("loss", {}).get("type", "mse")}')
+    log.info(f'  scan_mode         : {_mg.get("scan_mode")}   epochs={_mg.get("epochs")}')
+    log.info('═' * 78)
+
     proc = Path(config['data']['processed_dir'])
     horizon = int(config['forecast']['horizon'])
     art = Path(args.artifacts_dir) / f'seed_{args.seed}'
     art.mkdir(parents=True, exist_ok=True)
+
+    # --force: physically clear the reconciliation caches rather than merely
+    # ignoring them.  Ignoring is not enough — the Phase-3b accumulation step
+    # globs cached forecasts back in, so stale rows from an earlier code state
+    # survive a "forced" run and end up merged into the results table. That is
+    # exactly how the published ablation came to mix outputs written 10 June
+    # with code first committed 14 June.
+    if args.force:
+        stale = sorted(art.glob('mamba_recon_*_forecast*')) + \
+                sorted(art.glob('mamba_recon_*_per_series_rmsse.csv'))
+        for f in stale:
+            f.unlink()
+        log.info(f'--force: cleared {len(stale)} cached reconciliation artefact(s) from {art}')
+        if stale:
+            log.info(f'         e.g. {stale[0].name}')
 
     S_matrix = sparse.load_npz(proc / 'S_matrix.npz')
     with open(proc / 'series_ordering.json') as f:
@@ -380,7 +482,13 @@ def main():
 
             preds = mamba_global.predict(test_df)
             preds['date'] = pd.to_datetime(preds['date'])
+            _assert_forecasts_usable(preds, 'mamba_global')
             preds.to_csv(global_fc_path, index=False)
+            write_manifest(global_fc_path, seed=args.seed, config=config,
+                           variant='mamba_global', stage='stage1')
+            if global_wt_path.exists():
+                write_manifest(global_wt_path, seed=args.seed, config=config,
+                               variant='mamba_global', stage='stage1-weights')
 
             elapsed = time.perf_counter() - t0
             runtimes['mamba_global'] = round(elapsed, 1)
@@ -395,7 +503,8 @@ def main():
 
     recon_variants_missing = [
         m for m in RECON_METHODS + extra_recon_methods
-        if args.force or not (art / f'{_variant_name(m)}_forecasts.csv').exists()
+        if (only_feat is None and (only_raw is None or m == only_raw))
+        and (args.force or not (art / f'{_variant_name(m)}_forecasts.csv').exists())
     ]
 
     if mamba_global.net is None and recon_variants_missing:
@@ -440,7 +549,13 @@ def main():
 
             preds = mamba_feat.predict(test_df)
             preds['date'] = pd.to_datetime(preds['date'])
+            _assert_forecasts_usable(preds, 'mamba_feat')
             preds.to_csv(feat_fc_path, index=False)
+            write_manifest(feat_fc_path, seed=args.seed, config=config,
+                           variant='mamba_feat', stage='stage1')
+            if feat_wt_path.exists():
+                write_manifest(feat_wt_path, seed=args.seed, config=config,
+                               variant='mamba_feat', stage='stage1-weights')
 
             elapsed = time.perf_counter() - t0
             runtimes['mamba_feat'] = round(elapsed, 1)
@@ -452,7 +567,8 @@ def main():
 
     feat_recon_missing = [
         m for m in FEAT_RECON_METHODS
-        if args.force or not (art / f'mamba_recon_feat_{m}_forecasts.csv').exists()
+        if (only_raw is None and (only_feat is None or m == only_feat))
+        and (args.force or not (art / f'mamba_recon_feat_{m}_forecasts.csv').exists())
     ]
 
     if mamba_feat.net is None and feat_recon_missing:
@@ -472,12 +588,23 @@ def main():
 
     feat_ready = mamba_feat.net is not None
 
+    if args.stage1_only:
+        log.info('\n--stage1-only: Stage-1 base models complete; exiting before Stage 2.')
+        return
+
     # ── Phase 2: mamba_recon — 7 reconciliation methods ─────────────────────
     log.info('\n──────────────────────────────────────────────────────────────────────')
     log.info('Phase 2: mamba_recon — 7 reconciliation methods')
     log.info('──────────────────────────────────────────────────────────────────────')
 
     for method in RECON_METHODS + extra_recon_methods:
+        if only_feat is not None or (only_raw is not None and method != only_raw):
+            continue
+        # Re-seed per variant. Without this the script seeds once and runs
+        # variants in sequence, so each starts from whatever RNG state its
+        # predecessors left — variant ORDER silently affects results, and a
+        # variant's number depends on which variants ran before it.
+        set_seed(args.seed)
         variant_name = _variant_name(method)
         fc_path = art / f'{variant_name}_forecasts.csv'
 
@@ -520,7 +647,10 @@ def main():
 
             preds = model_v.predict(test_df)
             preds['date'] = pd.to_datetime(preds['date'])
+            _assert_forecasts_usable(preds, variant_name)
             preds.to_csv(fc_path, index=False)
+            write_manifest(fc_path, seed=args.seed, config=cfg_v,
+                           variant=variant_name, method=method)
 
             elapsed = time.perf_counter() - t0
             runtimes[variant_name] = round(elapsed, 1)
@@ -536,6 +666,9 @@ def main():
     log.info('──────────────────────────────────────────────────────────────────────')
 
     for method in FEAT_RECON_METHODS:
+        if only_raw is not None or (only_feat is not None and method != only_feat):
+            continue
+        set_seed(args.seed)          # see note in the Stage-2 loop above
         variant_name = f'mamba_recon_feat_{method}'
         fc_path = art / f'{variant_name}_forecasts.csv'
 
@@ -566,7 +699,10 @@ def main():
 
             preds = model_v.predict(test_df)
             preds['date'] = pd.to_datetime(preds['date'])
+            _assert_forecasts_usable(preds, variant_name)
             preds.to_csv(fc_path, index=False)
+            write_manifest(fc_path, seed=args.seed, config=cfg_v,
+                           variant=variant_name, method=method)
 
             elapsed = time.perf_counter() - t0
             runtimes[variant_name] = round(elapsed, 1)
@@ -576,6 +712,11 @@ def main():
             log.error(f'  {variant_name} FAILED')
             traceback.print_exc()
 
+    if args.only:
+        log.info(f'\n--only {args.only}: variant written. Skipping accumulation, WRMSSE '
+                 'and DM phases — run once without --only to score the full table.')
+        return
+
     # ── Phase 3b: pick up any other cached variants from prior --config runs ─
     # (e.g. F1/F1b/F2/F3 each request only their own extra_recon_methods
     # entry — without this, each run's results table/DM tests would show
@@ -584,10 +725,14 @@ def main():
     log.info('\n──────────────────────────────────────────────────────────────────────')
     log.info('Phase 3b: other cached variants (from prior experiment runs)')
     log.info('──────────────────────────────────────────────────────────────────────')
-    for fc_path in sorted(art.glob('mamba_recon_*_forecasts.csv')):
+    accumulated = [fc for fc in sorted(art.glob('mamba_recon_*_forecasts.csv'))
+                   if fc.stem.removesuffix('_forecasts') not in model_preds]
+    # This glob is what carried 10-June forecasts into every later table. Check
+    # provenance BEFORE merging: refuse mixed code states unless asked.
+    if accumulated:
+        check_provenance(accumulated, allow_mixed=args.allow_mixed_provenance)
+    for fc_path in accumulated:
         variant_name = fc_path.stem.removesuffix('_forecasts')
-        if variant_name in model_preds:
-            continue
         log.info(f'  {variant_name}: forecast cache hit (other experiment run)')
         model_preds[variant_name] = pd.read_csv(fc_path, parse_dates=['date'])
         runtimes[variant_name] = None

@@ -1,0 +1,513 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{longtable}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{caption}
+\usepackage{setspace}
+\usepackage{parskip}
+\usepackage{microtype}
+\usepackage{enumitem}
+\usepackage{float}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+
+\hypersetup{colorlinks=true, linkcolor=blue!60!black,
+            citecolor=blue!60!black, urlcolor=blue!60!black}
+
+\title{%
+  \textbf{Benchmarking and Extending Structured State-Space Models for\\
+  Hierarchical Retail Demand Forecasting on the M5 Dataset}\\[0.4em]
+  {\large Supervision Progress Report (v4)\\
+  Reproducibility Work Package Completed}
+}
+\author{Udara Nilupul\\[0.3em]
+  \small PGDip Research\\[0.1em]
+  \small \texttt{udara.unb98@gmail.com}
+}
+\date{28 September 2026 \\[0.3em] \small (v4 --- supersedes the v3 report)}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+The single blocking item left open by the v3 report --- regenerating the Part~I
+reconciliation ablation so that every row comes from one code state --- is
+\textbf{complete}. Seeds 42, 1 and 7, one commit, one interpreter per variant,
+no NaN, 36 of 36 steps successful.
+
+Two results follow. First, the two reconciliation losses that v3 identified as
+\emph{the same objective} but which Part~I reports 28\% apart now score
+identically in every column on every seed. Second, all four variants Part~I
+flagged as ``seed-unstable'' are stable, and relative standard deviation falls
+for every variant without exception: the instability was an artefact of the
+experimental harness, not a property of the methods.
+
+Getting there required correcting my own diagnosis. v3 attributed the failed
+first regeneration to an insufficient Stage-1 epoch budget. That was wrong, and
+the evidence I cited for it does not reproduce. The true cause was state shared
+between variants running in one interpreter --- and it had already corrupted one
+result that nobody could have spotted, because unlike the four variants that
+failed visibly, this one returned a plausible number 17\% from its correct value
+and entered the results table looking entirely ordinary.
+
+Two scope decisions are also recorded, both driven by the available compute
+budget and both now stated as limitations rather than open tasks: the study is
+confined to the single store CA\_1, and Stage-1 trains to approximately 10
+epochs rather than 30.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Where the Project Stands}
+
+This section restates the standing position so the report is self-contained.
+Full derivations are in v3, Part~III.
+
+\paragraph{The headline result is parity with LightGBM, reached by fixing a bug.}
+Every SSM forecast in the project was being emitted two days out of phase with
+the weekly cycle: \texttt{STRIDE = 7} locked every training window to the same
+weekday, and because the SSM-safe feature set deliberately excludes calendar
+columns, the network could only represent weekly seasonality \emph{positionally}.
+At inference the context window ended elsewhere in the week, rotating the whole
+forecast. Correcting it --- \texttt{stride} $7 \to 5$, plus 15 horizon-aligned
+known-future calendar covariates, which must land together --- moves the model
+from 1.2821 to \textbf{0.4914 $\pm$ 0.0041} WRMSSE, a 62\% reduction that
+replicates across three seeds.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\begin{tabular}{lrl}
+\toprule
+\textbf{Model} & \textbf{WRMSSE} & \textbf{Note} \\
+\midrule
+Mamba + phase fix      & $\mathbf{0.4914 \pm 0.0041}$ & 0.8\% rel.\ std; most seed-stable result in the project \\
+LightGBM (48 features) & 0.4946 & \\
+Clustered LSTM         & 0.7601 & \\
+F2 TreeScan            & 0.8510 & former ``best'', an artefact of the phase bug \\
+Mamba (as first reported) & 1.2821 & \\
+N-BEATS-I              & 1.6016 & \\
+ETS + MinTrace         & 2.5895 & \\
+\bottomrule
+\end{tabular}
+\caption{Standing Stage-1 results, $h = 28$, CA\_1.}
+\end{table}
+
+\noindent
+The correct claim is \textbf{parity, not superiority}: the seed range
+$[0.4867, 0.4941]$ brackets LightGBM's 0.4946 and no seed achieves significance
+(best case $p = 0.07$). That parity is reached with raw sales plus 15 calendar
+dimensions, against LightGBM's 48 engineered features, which is the more
+interesting comparison.
+
+\paragraph{Reconciliation does not help, on this subset.} With a correctly-phased
+backbone, no reconciliation method --- post-hoc or trainable --- beats doing
+nothing. Bottom-up scores $0.4914 \pm 0.0041$; \texttt{wls\_var} ties at
+$0.4876 \pm 0.0092$; every other method is worse, most significantly so. The
+diagnosis is that reconciliation can only add value if aggregate forecasts carry
+information the bottom level lacks, and they do not: the network is trained
+overwhelmingly on bottom series, so its independent aggregate forecasts are worse
+than simply summing the bottom ones.
+
+\textbf{This result must be read as a finding on CA\_1 rather than about
+reconciliation in general}, for reasons quantified in
+Section~\ref{sec:limitations}: the subset contains only 11 numerically distinct
+aggregate series, which is very likely too few to support such a study at all.
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Issues Found This Period}
+
+\subsection{The blocking item was misdiagnosed}
+
+The first attempt at the regeneration ran all ten variants inside a single
+interpreter and produced \textbf{entirely NaN forecasts for four of them}
+(\texttt{levelwise\_wls}, \texttt{sharq\_inspired}, \texttt{feat\_wrmsse},
+\texttt{feat\_levelwise}). v3 attributed this to my having cut Stage~1 from 30
+epochs to 10: Stage~2 fine-tunes full-batch at $\text{lr} \times 0.1$, so a
+less-converged backbone seemed the obvious culprit, and v3 concluded that ``30
+epochs works, 10 does not, and the threshold between them is unknown''.
+
+\textbf{That is wrong, and the evidence given for it does not reproduce.} v3
+recorded \texttt{levelwise\_wls} opening Stage~2 at loss 21.4 where
+\texttt{wrmsse} --- the algebraically identical objective on this data --- opens
+at 2.09. Re-running both from the \emph{same saved 10-epoch weights}, they open
+at \textbf{2.08719 and 2.08719}. They must: \texttt{wls\_weights} is defined as
+$(1/d^2)$ clipped at $10^4$, the clip never activates on CA\_1, and the two loss
+modules are then the same function of the same inputs. Run on its own,
+\texttt{levelwise\_wls} trains those same weights to completion ---
+$2.08719 \to 1.60744 \to \ldots \to 0.44552$ --- and writes a forecast with 0\%
+NaN against the shared run's 100\%, at identical commit, config hash and seed.
+
+The real signature is \emph{positional}, not per-method. Ordered as the sweep ran
+them, variants 1--5 are clean, 6--9 are wholly NaN, and the tenth never finished.
+The variants that failed were not the ones with fragile objectives; they were the
+ones that ran late.
+
+\subsection{The failure that mattered was not the NaN}
+
+Position~5 is the pivot. \texttt{erm} is the only variant that fits a free-form
+$3049 \times 9180$ matrix --- roughly 450\,MB once AdamW moments are included ---
+and in the shared process it ran \textbf{5.4$\times$ slower} and returned a
+\textbf{17.2\% different answer}:
+
+\begin{table}[H]
+\centering
+\footnotesize
+\begin{tabular}{llrr}
+\toprule
+\textbf{\#} & \textbf{Variant} & \textbf{Shared process} & \textbf{Isolated} \\
+\midrule
+1 & \texttt{diff\_mint\_log}  & clean, 7.2 min  & reproduces \textbf{bit-for-bit} \\
+2 & \texttt{wrmsse}           & clean, 5.9 min  & reproduces \textbf{bit-for-bit} \\
+3 & \texttt{levelwise}        & clean, 7.5 min  & reproduces \textbf{bit-for-bit} \\
+4 & \texttt{projection\_ols}  & clean, 7.3 min  & reproduces \textbf{bit-for-bit} \\
+5 & \texttt{erm}              & \textbf{clean, 37.8 min} & \textbf{7.0 min, differs $-17.2\%$} \\
+6 & \texttt{levelwise\_wls}   & 100\% NaN       & clean \\
+7 & \texttt{sharq\_inspired}  & 100\% NaN       & clean \\
+8 & \texttt{feat\_wrmsse}     & 100\% NaN       & clean \\
+9 & \texttt{feat\_levelwise}  & 100\% NaN       & clean \\
+10 & \texttt{feat\_sharq\_inspired} & never completed & clean \\
+\bottomrule
+\end{tabular}
+\caption{The failure tracks position in the sweep, not the objective. Isolation
+perturbs nothing that was already sound, which is what licenses attributing the
+rest to process state.}
+\end{table}
+
+\noindent
+\textbf{The four NaN variants were the safe failure.} They were visibly broken.
+\texttt{erm} is the dangerous one: it produced a plausible number, 17\% from its
+correct value, which entered the results table looking entirely normal and which
+no amount of reading the table would have revealed. The slowdown and the wrong
+answer are the same event.
+
+Per-variant re-seeding, which I had added earlier in the work package precisely
+to remove order effects, resets Python, NumPy and Torch RNG but cannot reset
+allocator or library state. It was necessary but not sufficient. The precise
+mechanism inside the framework is not characterised; what is established is that
+the failure travels with sweep position and disappears under isolation.
+
+\subsection{Why neither failure was visible}
+
+Both were silent by construction. A Stage-2 loss that goes non-finite poisons
+every weight on the next optimiser step, and \texttt{predict()} then writes an
+all-empty forecast CSV --- which the accumulation step globs back in, WRMSSE
+scores as a blank, and the results table carries as an ordinary row. Nothing
+raised, nothing warned. This is the same class of defect as the two silent
+covariate failures recorded in v3: the pipeline's failure modes produce
+plausible-looking numbers rather than errors.
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{What Was Changed}
+
+\begin{itemize}[leftmargin=*]
+  \item \textbf{One interpreter per variant.} \texttt{-{}-stage1-only} trains the
+        two Stage-1 base models and exits; \texttt{-{}-only VARIANT} runs exactly
+        one Stage-2 variant and exits before accumulation. This removes the
+        variant-order confound outright rather than approximating it, which is
+        also what ``every row comes from one code state'' was supposed to mean.
+  \item \textbf{Two loud guards.} \texttt{assert\_finite\_loss} refuses to step
+        the optimiser on a non-finite loss; \texttt{\_assert\_forecasts\_usable}
+        refuses to write a forecast cache containing any NaN. Either failure now
+        stops the run and names the variant and epoch.
+  \item \textbf{A post-run health check.}
+        \texttt{scripts/check\_regen\_health.py} verifies, per seed, that every
+        expected variant exists, that none is NaN, that all provenance manifests
+        agree on one git SHA, and that the results table lists every variant.
+  \item \textbf{Scoring gated on completeness.} The scoring pass trains anything
+        it finds missing, so several missing variants would have shared one
+        interpreter again. It now refuses to run until every variant is present.
+  \item \textbf{Tests: 159 $\to$ 175}, covering both guards, the isolation flags,
+        and agreement between the sweep and the health checker.
+\end{itemize}
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Results of the Regeneration}
+
+Seeds 42, 1 and 7; every row from commit \texttt{026881371}; 36 of 36 steps
+successful, 0 failures, 3 of 3 health checks passed, 0 NaN; 4.6\,h per seed.
+
+\subsection{Result 1: the aliased pair collapses}
+
+Part~I reports \texttt{wrmsse} and \texttt{levelwise\_wls} \textbf{28\% apart}
+(0.9038 vs 1.16415; 0.90692 vs 1.10940 across three seeds). Regenerated in one
+code state they are identical in \emph{every} column:
+
+\begin{table}[H]
+\centering
+\footnotesize
+\begin{tabular}{lrrrrr}
+\toprule
+& \textbf{WRMSSE} & \textbf{mean\_rmsse} & \textbf{Level\_1} & \textbf{Level\_4} & \textbf{Level\_5} \\
+\midrule
+\texttt{mamba\_recon\_wrmsse}        & 0.63931 & 0.76012 & 0.52346 & 0.59133 & 0.64528 \\
+\texttt{mamba\_recon\_levelwise\_wls} & 0.63931 & 0.76012 & 0.52346 & 0.59133 & 0.64528 \\
+\bottomrule
+\end{tabular}
+\caption{Seed 42. Seed 1 gives 0.6248 for both, seed 7 likewise; across all three
+seeds both score $0.63622 \pm 0.01022$.}
+\end{table}
+
+\noindent
+The residual between their \emph{forecasts} is $7.7 \times 10^{-5}$, which is
+float32 $\text{mse}/d^2$ against $\text{mse} \cdot (1/d^2)$ differing in the last
+representable digit and compounding over ten epochs. The 28\% gap was never a
+method difference.
+
+\subsection{Result 2: the seed instability was the harness}
+
+Part~I flags four variants as seed-unstable at relative standard deviation
+$> 5\%$. \textbf{The regenerated table has none}, and relative std falls for
+every variant without exception.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\begin{tabular}{lrrrr}
+\toprule
+\textbf{Variant} & \textbf{Regenerated} & \textbf{rel.\ std} & \textbf{Part~I} & \textbf{rel.\ std} \\
+\midrule
+\texttt{feat\_wrmsse}         & $0.62834 \pm 0.01888$ & 3.0\% & $1.100 \pm 0.080$ & 7.3\%$^\dagger$ \\
+\texttt{feat\_levelwise}      & $0.63592 \pm 0.01696$ & 2.7\% & $1.091 \pm 0.071$ & 6.5\%$^\dagger$ \\
+\texttt{levelwise\_wls}       & $0.63622 \pm 0.01022$ & 1.6\% & $1.109 \pm 0.047$ & 4.2\% \\
+\texttt{wrmsse}               & $0.63622 \pm 0.01022$ & 1.6\% & $0.907 \pm 0.038$ & 4.2\% \\
+\texttt{projection\_ols}      & $0.66613 \pm 0.00390$ & 0.6\% & $0.898 \pm 0.037$ & 4.1\% \\
+\texttt{levelwise}            & $0.67600 \pm 0.00433$ & 0.6\% & $0.900 \pm 0.036$ & 4.0\% \\
+\texttt{feat\_sharq\_inspired} & $0.99267 \pm 0.04361$ & 4.4\% & $1.147 \pm 0.062$ & 5.4\%$^\dagger$ \\
+\texttt{sharq\_inspired}      & $1.03946 \pm 0.02132$ & 2.0\% & $1.066 \pm 0.085$ & 8.0\%$^\dagger$ \\
+\texttt{mamba\_feat}          & $1.14408 \pm 0.03185$ & 2.8\% & --- & --- \\
+\texttt{mamba\_global}        & $1.32138 \pm 0.00988$ & 0.8\% & $1.279 \pm 0.007$ & 0.5\% \\
+\texttt{diff\_mint\_log}      & $1.48083 \pm 0.00781$ & 0.5\% & --- & --- \\
+\texttt{erm}                  & $1.75811 \pm 0.02527$ & 1.4\% & $1.128 \pm 0.037$ & 3.3\% \\
+\bottomrule
+\end{tabular}
+\caption{Multi-seed WRMSSE, seeds $\{42, 1, 7\}$. $^\dagger$ flagged unstable in
+Part~I. Seed variation was not a property of these methods.}
+\end{table}
+
+\subsection{The harness is deterministic}
+
+Two independent checks, both of which also confirm the changes did not perturb
+Stage~1:
+
+\begin{itemize}[noitemsep,leftmargin=1.4em]
+  \item Stage-1 forecasts are \textbf{byte-identical} (md5) to those from the
+        September run, across two different commits at the same config hash.
+  \item Variants 1--4, which were clean in both runs, reproduce their September
+        values \textbf{exactly}.
+\end{itemize}
+
+\noindent
+So the harness is deterministic, isolation perturbs nothing that was already
+sound, and the differences are confined to exactly the variants that process
+state had damaged.
+
+\subsection{Stage-2 acts on aggregate coherence, not bottom-level accuracy}
+
+Across all twelve regenerated variants, bottom-level RMSSE (Level\_10) spans only
+$0.787$--$0.844$, while Level\_1 spans $0.520$--$2.204$. The entire spread between
+methods is at the aggregate levels. This matters for how significance is being
+tested --- see Section~\ref{sec:next}, item~2.
+
+\subsection{What this table does and does not license}
+
+\textbf{Does:} the table is internally consistent, reproducible from one commit,
+and ranks methods differently from Part~I --- the best variant is
+\texttt{feat\_wrmsse} (0.628) rather than \texttt{projection\_ols}, and
+\texttt{erm} (1.758) is unambiguously worst rather than mid-table.
+
+\textbf{Does not:} the per-variant deltas against Part~I are \emph{not} the size
+of the provenance error. This run is at 10 Stage-1 epochs against Part~I's 30, so
+epoch budget and code state both changed and the two effects are confounded in
+that comparison. That confound is not resolved by rerunning at 30 epochs (see
+Section~\ref{sec:limitations}); it is resolved by noting that the Part~I figures
+are not reproducible at \emph{any} epoch count, since they predate their own code
+by four days --- which is why the table was regenerated rather than revised.
+
+Note also that this reproduces the \emph{original} experiment --- stride 7, no
+covariates --- so it is a trustworthy record of what that experiment shows, not a
+corrected model.
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Scope and Limitations}
+\label{sec:limitations}
+
+Two constraints are deliberate choices forced by the compute budget, not
+outstanding work.
+
+\subsection{Single store (CA\_1)}
+
+The study covers one store --- 3{,}049 bottom-level series, 9{,}180 in total.
+Extending to CA\_1/CA\_2/CA\_3 is not affordable: one Stage-1 model is 1.5--2\,h
+at 10 epochs on this hardware and a full ablation regeneration is 4.6\,h per
+seed. An earlier version of this report ranked multi-store extension the single
+most important direction; it is now out of scope, and what it would have resolved
+becomes a stated limitation instead.
+
+With one state and one store, \texttt{Total}, \texttt{CA} and \texttt{CA\_1} are
+the same time series, and the three item-granularity levels coincide likewise.
+Verified against the summing matrix by comparing series \emph{values} rather than
+ids (\texttt{scripts/describe\_hierarchy.py}; an id-based check finds nothing,
+because the ids do differ):
+
+\begin{table}[H]
+\centering
+\footnotesize
+\begin{tabular}{lrr}
+\toprule
+\textbf{Numerically identical levels} & \textbf{Distinct series} & \textbf{Share of WRMSSE} \\
+\midrule
+Level 1 $=$ 2 $=$ 3    & \textbf{1} & 25\% \\
+Level 4 $=$ 6 $=$ 8    & 3          & 25\% \\
+Level 5 $=$ 7 $=$ 9    & 7          & 25\% \\
+Level 10 $=$ 11 $=$ 12 & 3{,}049    & 25\% \\
+\bottomrule
+\end{tabular}
+\caption{The 12-level hierarchy is four distinct groups counted three times each.}
+\end{table}
+
+\noindent
+Because WRMSSE averages over the twelve \emph{declared} levels, each group takes
+exactly $3/12 = 25\%$ of it. \textbf{A quarter of every WRMSSE figure in this
+project is one single series}, and that is exact rather than approximate. Two
+consequences:
+
+\begin{itemize}[leftmargin=1.4em]
+  \item The 33 aggregate series ids reduce to only \textbf{11 numerically
+        distinct aggregate series}. That is very likely too few to support a
+        post-hoc reconciliation study at all: reconciliation can only add value
+        if aggregate forecasts carry information the bottom level lacks, and
+        there are barely any aggregates here to carry it. The negative
+        reconciliation result may therefore be a property of this subset rather
+        than of reconciliation, and within this study the two cannot be
+        separated. \textbf{It will be reported as a result on CA\_1.}
+  \item WRMSSE weights are recomputed within the subset, so no score in this
+        project is comparable to the full M5 leaderboard.
+\end{itemize}
+
+\subsection{Stage-1 budget of approximately 10 epochs}
+
+Training runs to roughly 10 epochs, not 30, because the models converge well
+before that and longer schedules overfit. The validation curves from this
+period's regeneration are unambiguous:
+
+\begin{table}[H]
+\centering
+\footnotesize
+\begin{tabular}{lrrl}
+\toprule
+& \textbf{Training loss} & \textbf{Best validation} & \textbf{Thereafter} \\
+\midrule
+\texttt{mamba\_global} & $-6.0\%$, monotone & epoch \textbf{8} & flat, 0.0203--0.0207 \\
+\texttt{mamba\_feat}   & $-9.0\%$, monotone & epoch \textbf{6} & training still falling, validation not \\
+\bottomrule
+\end{tabular}
+\caption{Seed 42, 10 epochs. Both models pass their validation optimum
+\emph{before} the run ends.}
+\end{table}
+
+\noindent
+Since both models are already past their best by epoch 10, a 30-epoch schedule
+would leave every model well beyond it. This is consistent with the corrected
+model at 15 epochs, where seed~1 reached its optimum at epoch~3 and ended 26\%
+above its best. \textbf{The 30-epoch repeat floated in v3 is therefore not
+planned.} The right response to per-seed variation in where the optimum falls is
+early stopping, not a longer fixed schedule --- which is item~1 below.
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{What To Do Next}
+\label{sec:next}
+
+Ordered by value per unit of compute, which is the binding constraint.
+
+\subsection*{No new training required}
+
+\begin{enumerate}[leftmargin=*]
+  \item \textbf{Early stopping on validation loss.} All three seeds want
+        different epoch counts --- the corrected model's seed~1 peaked at epoch~3
+        and ended 26\% above its best, and in this period's run
+        \texttt{mamba\_global} and \texttt{mamba\_feat} peaked at epochs 8 and 6
+        respectively. The per-epoch validation metric now exists, so using it
+        costs nothing and removes a confound from every multi-seed spread the
+        thesis reports. \emph{This is the highest-value remaining item.}
+  \item \textbf{Re-scope the Diebold--Mariano test to per-level scaled errors.}
+        As configured it compares bottom-level squared errors only. Section~4.4
+        shows the entire spread between methods is at the aggregate levels
+        --- bottom-level RMSSE varies by 7\% across all twelve variants while
+        Level\_1 varies by a factor of four. The test can therefore call a method
+        ``significantly better'' while it is far worse on the metric actually
+        being reported. Every $p$-value quoted for a trainable variant should be
+        treated as provisional until this is fixed.
+\end{enumerate}
+
+\subsection*{Cheap, and needed for the write-up}
+
+\begin{enumerate}[leftmargin=*,resume]
+  \item \textbf{Ablate the two halves of the phase fix separately.} The
+        correction changes stride and adds covariates at once. A
+        \texttt{stride=5, no covariates} run would attribute the 62\%
+        improvement between them, which the thesis will need to state. One
+        training run.
+  \item \textbf{Re-run the F1/F1b/F2/F3 conditioning experiments under
+        isolation.} These were produced by the same single-process sweep that
+        corrupted \texttt{erm}, and they have not been re-examined. Given that
+        \texttt{erm} returned a plausible number 17\% from correct, the
+        F1-versus-F2 comparison reported at $p = 0.0002$ cannot be relied on
+        until it has been reproduced in isolation. They are already superseded as
+        a research direction, but the numbers are currently in the record.
+\end{enumerate}
+
+\subsection*{The remaining open research question}
+
+\begin{enumerate}[leftmargin=*,resume]
+  \item \textbf{Push the known-future covariate result further.} Parity with
+        LightGBM comes from 15 calendar dimensions against 48 engineered
+        features. Whether a richer known-future set --- price schedules,
+        promotions, holiday proximity --- moves the SSM past LightGBM is an open,
+        well-posed question, and on present evidence it is closer to a
+        contribution than the reconciliation line now looks. This is where I
+        would spend the remaining compute.
+  \item \textbf{Scale the multi-seed check} from three seeds to five or more.
+        Three gave 0.8\% relative std for the corrected model; more would tighten
+        the interval enough to test the LightGBM comparison properly, where the
+        best single seed currently reaches only $p = 0.07$.
+\end{enumerate}
+
+\subsection*{Out of scope or deferred}
+
+Multi-store extension and the 30-epoch repeat are ruled out, for the reasons in
+Section~\ref{sec:limitations}. The Blelloch work-efficient parallel scan and the
+Tweedie $p$-sweep remain open but low priority: both were motivated by improving
+a reconciliation chain that no longer leads. \texttt{torch.compile} is
+unavailable on this build --- inductor cannot compile Metal kernels here --- so
+the Phase~0 speed-up recorded in v2 is not reproducible and no performance
+headroom has been found on this hardware.
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Reproduction}
+
+\begin{verbatim}
+./scripts/run_task1_regeneration.sh                      # seeds 42, 1, 7
+uv run python scripts/aggregate_seeds.py --seeds 42 1 7 \
+    --artifacts-dir artifacts/regen                      # multi-seed tables
+uv run python scripts/check_regen_health.py artifacts/regen/seed_42
+uv run python scripts/describe_hierarchy.py              # degeneracy figures
+uv run pytest tests/ -q                                  # 175 tests
+\end{verbatim}
+
+\noindent
+Outputs in \texttt{artifacts/regen/}. The failed single-process attempt is kept
+in \texttt{artifacts/regen\_failed\_serial/} with a README recording what each
+variant did. Narrative records: \texttt{REGENERATION\_RESULTS.md},
+\texttt{RECONCILIATION\_RESULTS.md}, \texttt{STAGE1\_RESULTS.md},
+\texttt{PHASE0\_FINDINGS.md}.
+
+\end{document}

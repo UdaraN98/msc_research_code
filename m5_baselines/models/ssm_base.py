@@ -116,6 +116,24 @@ class SSMGlobalBase(BaseModel):
         train_cfg = config.get('train', {})
         self.stride = int(train_cfg.get('stride', STRIDE))
 
+        # ── Held-out validation (default off: preserves prior behaviour) ──────
+        # Historically fit() built training windows from train+val, so windows
+        # whose targets fall in the val period were trained on and the "val"
+        # curve was partly in-sample.  With holdout_val on, training windows and
+        # per-series scales use only rows strictly before the first val date;
+        # predict() still uses train+val as context.
+        self.holdout_val = bool(train_cfg.get('holdout_val', False))
+
+        # ── Early stopping on val loss (default off) ──────────────────────────
+        # Stage-1 only (ignored when _train_loop runs extra fine-tuning epochs).
+        # Restores the best-val weights at the end.  Only meaningful together
+        # with holdout_val, which fit() enforces.
+        es_cfg = train_cfg.get('early_stopping', {}) or {}
+        self.early_stop_enabled  = bool(es_cfg.get('enabled', False))
+        self.early_stop_patience = int(es_cfg.get('patience', 2))
+        self.val_curve_: list[float] = []   # per-epoch val loss, last _train_loop
+        self.best_epoch_: int | None = None  # 1-based argmin of val_curve_
+
         # ── Known-future covariates (default off) ─────────────────────────────
         fc_cfg = config.get('future_covariates', {})
         self.future_cov_enabled = bool(fc_cfg.get('enabled', False))
@@ -297,25 +315,67 @@ class SSMGlobalBase(BaseModel):
         tgt['date'] = pd.to_datetime(tgt['date'])
 
         xs, ys = [], []
+        self._val_ids_ = []   # row order of X/Y, for _build_val_extras()
         tgt_by_id = {k: v for k, v in tgt.groupby('id')}
         for uid, grp in hist.groupby('id'):
             t = tgt_by_id.get(uid)
             if t is None:
                 continue
+            self._val_ids_.append(uid)
             scale = self.scales_.get(uid, 1.0)
-            h = grp.sort_values('date')['sales'].values.astype(np.float32)
-            if len(h) < SEQ_LEN:
-                h = np.concatenate([np.zeros(SEQ_LEN - len(h), dtype=np.float32), h])
+            grp_s = grp.sort_values('date')
             y = t.sort_values('date')['sales'].values.astype(np.float32)
             if len(y) < self.horizon:
                 y = np.concatenate([y, np.zeros(self.horizon - len(y), dtype=np.float32)])
-            xs.append(h[-SEQ_LEN:] / max(scale, 1e-8))
+
+            # The context must have the SAME input_dim the network was built
+            # with. Building raw 1-dim context here while the network expects
+            # 23 feature dims crashes only when a feature-mode model trains
+            # from scratch — which cached weights had been hiding.
+            if self.input_mode == 'features':
+                fm = self._build_feat_matrix(grp_s, scale)
+                if len(fm) < SEQ_LEN:
+                    pad = np.zeros((SEQ_LEN - len(fm), fm.shape[1]), dtype=np.float32)
+                    fm = np.concatenate([pad, fm], axis=0)
+                xs.append(fm[-SEQ_LEN:])
+            else:
+                h = grp_s['sales'].values.astype(np.float32)
+                if len(h) < SEQ_LEN:
+                    h = np.concatenate([np.zeros(SEQ_LEN - len(h), dtype=np.float32), h])
+                xs.append((h[-SEQ_LEN:] / max(scale, 1e-8))[:, None])
             ys.append(y[:self.horizon] / max(scale, 1e-8))
         if not xs:
             return None, None
-        X = torch.tensor(np.array(xs, dtype=np.float32)).unsqueeze(-1)
+        X = torch.tensor(np.array(xs, dtype=np.float32))     # (N, SEQ_LEN, input_dim)
         Y = torch.tensor(np.array(ys, dtype=np.float32))
         return X, Y
+
+    def _build_val_extras(self, val_df: pd.DataFrame):
+        """series_idx and future covariates for the rows _build_val_tensors made.
+
+        The val forward pass must see the same side inputs as training. Without
+        them a covariate model is scored with its covariate path switched off
+        (the only channel carrying day-of-week once stride is coprime with 7),
+        so its val curve says nothing about the model actually being trained.
+        """
+        ids = getattr(self, '_val_ids_', [])
+        if not ids:
+            return None, None
+        sidx = None
+        if self.conditioning_enabled:
+            sidx = torch.tensor([self.series_id_to_idx.get(u, 0) for u in ids],
+                                dtype=torch.long)
+        fc = None
+        if self.future_cov_enabled:
+            dates = np.sort(pd.to_datetime(val_df['date']).unique())[:self.horizon]
+            if len(dates) < self.horizon:
+                raise ValueError(
+                    f'val period has {len(dates)} dates, need {self.horizon} '
+                    'to build future covariates for the val window')
+            rows = self.future_cov_.rows_for(dates)            # (horizon, FC_DIM)
+            fc = torch.tensor(np.broadcast_to(
+                rows, (len(ids),) + rows.shape).copy(), dtype=torch.float32)
+        return sidx, fc
 
     # ── fit ───────────────────────────────────────────────────────────────────
     def fit(self, train_df: pd.DataFrame, val_df: pd.DataFrame = None, **kwargs):
@@ -371,8 +431,22 @@ class SSMGlobalBase(BaseModel):
             logger.info(f'Future covariates: {FUTURE_COV_DIM} dims over '
                         f'{len(self.future_cov_)} dates')
 
+        # Rows the network may be trained on.  Default: train+val (historical
+        # behaviour).  holdout_val: strictly before the first val date.
+        has_val = val_df is not None and not val_df.empty
+        if self.early_stop_enabled and not (self.holdout_val and has_val):
+            raise ValueError(
+                'train.early_stopping requires train.holdout_val: true and a '
+                'non-empty val_df; otherwise it would stop on in-sample loss')
+        if self.holdout_val and has_val:
+            first_val = pd.to_datetime(val_df['date']).min()
+            fit_rows = combined[combined['date'] < first_val]
+            logger.info(f'holdout_val: training windows end before {first_val.date()}')
+        else:
+            fit_rows = combined
+
         self.history_ = combined[['id', 'date', 'sales']].copy()
-        self.scales_  = combined.groupby('id')['sales'].max().clip(lower=1).to_dict()
+        self.scales_  = fit_rows.groupby('id')['sales'].max().clip(lower=1).to_dict()
 
         if self.input_mode == 'features':
             self.feat_history_ = combined.copy()
@@ -398,12 +472,15 @@ class SSMGlobalBase(BaseModel):
             self.state_to_idx       = maps['state_to_idx']
             self.series_to_cat_idxs = maps['series_to_cat_idxs']
 
-        X, Y, sidx, FC = self._build_train_tensors(combined)
+        X, Y, sidx, FC = self._build_train_tensors(fit_rows)
         Xv, Yv = self._build_val_tensors(combined, val_df)
+        val_data = None
         if Xv is not None:
-            logger.info(f'  Validation: {Xv.shape[0]:,} held-out windows')
-        self._train_loop(X, Y, series_idx=sidx, future_cov=FC,
-                         val_data=(Xv, Yv) if Xv is not None else None)
+            sidx_v, fc_v = self._build_val_extras(val_df)
+            val_data = (Xv, Yv, sidx_v, fc_v)
+            kind = 'held-out' if self.holdout_val else 'NOT held-out (in training windows)'
+            logger.info(f'  Validation: {Xv.shape[0]:,} windows, {kind}')
+        self._train_loop(X, Y, series_idx=sidx, future_cov=FC, val_data=val_data)
 
     def _stage1_loss(self, pred: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
         """MSE (default) or Tweedie NLL depending on self.loss_type."""
@@ -479,11 +556,23 @@ class SSMGlobalBase(BaseModel):
 
         if self.net is None:
             self.net = self._build_network().to(self.device)
-            self.net = try_compile(self.net, enabled=self.compile_enabled)
+            # Probe with a real batch so a failing backend falls back here
+            # rather than crashing the first training step (compile is lazy).
+            _probe = X[:min(4, X.shape[0])].to(self.device) if len(X) else None
+            self.net = try_compile(self.net, enabled=self.compile_enabled,
+                                   probe_input=_probe)
 
         opt = torch.optim.AdamW(self.net.parameters(), lr=self.lr, weight_decay=1e-4)
         total_epochs = self.epochs + extra_epochs
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=total_epochs)
+
+        # Early stopping applies to plain Stage-1 runs only: a fine-tuning call
+        # (extra_epochs > 0) optimises a different objective from epoch
+        # self.epochs on, so the Stage-1 val loss is not its stopping signal.
+        es_active = (self.early_stop_enabled and val_data is not None
+                     and extra_epochs == 0)
+        best_val, best_state, bad_epochs = math.inf, None, 0
+        self.val_curve_, self.best_epoch_ = [], None
 
         self.net.train()
         for epoch in range(total_epochs):
@@ -516,23 +605,54 @@ class SSMGlobalBase(BaseModel):
             # leaves training bit-identical to a run without it.  Without it
             # there is no way to tell convergence from overfitting.
             val_msg = ''
+            stop = False
             if val_data is not None:
-                Xv, Yv = val_data
+                # Accept the legacy (X, Y) pair as well as (X, Y, sidx, fc).
+                Xv, Yv, sidx_v, fc_v = (tuple(val_data) + (None, None))[:4]
                 self.net.eval()
                 with torch.no_grad():
                     vl, nb = 0.0, 0
                     for i in range(0, Xv.shape[0], self.batch_size):
                         bx = Xv[i:i + self.batch_size].to(self.device)
                         by = Yv[i:i + self.batch_size].to(self.device)
-                        vl += float(self._stage1_loss(self.net(bx), by))
+                        # Same side inputs as training, passed only when present
+                        # so networks without these kwargs (S4) are unaffected.
+                        vkw = {}
+                        if has_sidx and sidx_v is not None:
+                            vkw['series_idx'] = sidx_v[i:i + self.batch_size].to(self.device)
+                        if has_fcov and fc_v is not None:
+                            vkw['future_cov'] = fc_v[i:i + self.batch_size].to(self.device)
+                        vl += float(self._stage1_loss(self.net(bx, **vkw), by))
                         nb += 1
                 self.net.train()
-                val_msg = f" | val={vl/max(nb,1):.5f}"
+                v = vl / max(nb, 1)
+                self.val_curve_.append(v)
+                val_msg = f" | val={v:.5f}"
+
+                if es_active:
+                    if v < best_val:
+                        best_val, bad_epochs = v, 0
+                        best_state = {k: t.detach().to('cpu', copy=True)
+                                      for k, t in self.net.state_dict().items()}
+                    else:
+                        bad_epochs += 1
+                        stop = bad_epochs >= self.early_stop_patience
 
             logger.info(
                 f"  Epoch {epoch+1}/{total_epochs} "
                 f"| loss={epoch_loss/len(loader):.5f} [{self.loss_type}]{val_msg}"
             )
+            if stop:
+                logger.info(f"  Early stopping: no val improvement for "
+                            f"{self.early_stop_patience} epochs")
+                break
+
+        if self.val_curve_:
+            self.best_epoch_ = int(np.argmin(self.val_curve_)) + 1
+            logger.info(f"  Best val {min(self.val_curve_):.5f} at epoch {self.best_epoch_}")
+        if es_active and best_state is not None:
+            self.net.load_state_dict(best_state)
+            logger.info(f"  Restored best-val weights (epoch {self.best_epoch_})")
 
         logger.info(f"{self.__class__.__name__} training complete.")
 
