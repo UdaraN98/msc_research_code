@@ -49,7 +49,6 @@ if [ -z "${STRIDE_FROZEN:-}" ]; then
   LOG=${LOG:-${ART}/stride_study.log}
   case "$LOG" in /*) ;; *) LOG="${MAIN}/${LOG}" ;; esac
   mkdir -p "$ART"
-  [ "$RESUME" = 1 ] || : > "$LOG"
   say(){ echo "$(date '+%F %T')  $*" | tee -a "$LOG"; }
 
   if [ -n "$(git status --porcelain)" ]; then
@@ -70,6 +69,13 @@ if [ -z "${STRIDE_FROZEN:-}" ]; then
       || { say "REFUSING: could not create worktree $WT"; exit 1; }
   fi
   ln -sf "${MAIN}/data/processed/features.parquet" "${WT}/data/processed/features.parquet"
+  # One batch per output tree. mkdir is atomic; the frozen runner removes the
+  # lock on exit.  A stale lock (crash) is removed by hand after checking.
+  if ! mkdir "${ART}/.lock" 2>/dev/null; then
+    say "REFUSING: ${ART}/.lock exists — another batch is running into ${ART}"; exit 1
+  fi
+  # Truncate only now: a refused launch must not wipe a running batch's log.
+  [ "$RESUME" = 1 ] || : > "$LOG"
   STRIDE_FROZEN=1 MAIN="$MAIN" SHA="$SHA" WT="$WT" ART="$ART" LOG="$LOG" \
     ORIGINS="$ORIGINS" SEEDS="$SEEDS" CELLS="$CELLS" RESUME="$RESUME" EXTRA="$EXTRA" \
     exec bash "${WT}/scripts/run_stride_study.sh"
@@ -77,6 +83,7 @@ fi
 
 # ── frozen runner: executing the worktree copy at $SHA ──────────────────────
 say(){ echo "$(date '+%F %T')  $*" | tee -a "$LOG"; }
+trap 'rmdir "${ART}/.lock" 2>/dev/null' EXIT
 cd "$WT"
 if [ "$(git rev-parse HEAD)" != "$SHA" ] || [ -n "$(git status --porcelain)" ]; then
   say "REFUSING: frozen worktree $WT is not a clean checkout of $SHA"; exit 1
