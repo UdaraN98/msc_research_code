@@ -72,7 +72,8 @@ def study(tmp_path_factory):
 def _run(study, out, *extra):
     argv = ['--root', str(study['root']), '--out', str(out),
             '--features', str(study['proc'] / 'features.parquet'),
-            '--proc-dir', str(study['proc']), '--n-boot', '60', *extra]
+            '--proc-dir', str(study['proc']), '--n-boot', '60',
+            '--baselines-root', '', *extra]
     assert agg.main(argv) == 0
     return {n: pd.read_csv(out / f'{n}.csv') for n in
             ('runs', 'cells', 'paired_effects', 'pooled_effects', 'phase')}
@@ -172,4 +173,121 @@ def test_summary_mismatch_fails(tmp_path, study):
     with pytest.raises(AssertionError, match='recomputed WRMSSE'):
         agg.main(['--root', str(root), '--out', str(tmp_path / 'o'),
                   '--features', str(study['proc'] / 'features.parquet'),
-                  '--proc-dir', str(study['proc']), '--n-boot', '10'])
+                  '--proc-dir', str(study['proc']), '--n-boot', '10',
+                  '--baselines-root', ''])
+
+
+# ── batch C baselines (--baselines-root) ─────────────────────────────────────
+def _write_baseline(run_dir: Path, feats, origin, model, seed, scale,
+                    deterministic=False, summary_overrides=None):
+    fr = origin_frames(feats, fx.HORIZON, origin)
+    fc = fx.forecast(feats, fr['days'].test_days, scale=scale, noise=0.3,
+                     seed=seed + 7 * len(model))
+    S, order, levels = fx.hierarchy()
+    r = compute_wrmsse(fr['train_bottom'], fr['test_bottom'], fc, S, order, levels)
+    run_dir.mkdir(parents=True)
+    fc.to_csv(run_dir / f'{model}_forecasts.csv', index=False)
+    s = {'model': model, 'origin': origin, 'seed': seed, 'deterministic': deterministic,
+         'git_sha': 'fedcba9876543210', 'wrmsse': round(r['wrmsse'], 6),
+         'per_level': {k: round(v, 6) for k, v in r['per_level'].items()},
+         'runtime_s': 30.0}
+    s.update(summary_overrides or {})
+    (run_dir / 'summary.json').write_text(json.dumps(s))
+    return s
+
+
+@pytest.fixture(scope='module')
+def bstudy(tmp_path_factory):
+    """Mamba s5_cov at O1 (seeds 42, 1) and O2 (42) + batch-C baselines."""
+    tmp = tmp_path_factory.mktemp('vsbase')
+    feats = fx.features()
+    proc = fx.write_proc_dir(tmp / 'proc', feats)
+    root, broot = tmp / 'stride', tmp / 'baselines'
+    for o, sd in (('O1', 42), ('O1', 1), ('O2', 42)):
+        _write_run(root / o / 's5_cov' / f'seed_{sd}', feats, o, 's5_cov', sd)
+    _write_run(root / 'O1' / 's7_cov' / 'seed_42', feats, 'O1', 's7_cov', 42)
+    for o, sd in (('O1', 42), ('O1', 7), ('O2', 42)):              # O1/7: no Mamba twin
+        _write_baseline(broot / 'lightgbm' / o / f'seed_{sd}', feats, o, 'lightgbm', sd, 1.25)
+    _write_baseline(broot / 'ets_mint' / 'O1' / 'seed_42', feats, 'O1', 'ets_mint', 42, 1.4,
+                    deterministic=True)
+    (broot / 'nbeats' / 'O1' / 'seed_42').mkdir(parents=True)      # in progress
+    out = tmp / 'out'
+    argv = ['--root', str(root), '--out', str(out), '--baselines-root', str(broot),
+            '--features', str(proc / 'features.parquet'), '--proc-dir', str(proc),
+            '--n-boot', '60']
+    assert agg.main(argv) == 0
+    res = {n: pd.read_csv(out / f'{n}.csv') for n in
+           ('runs', 'cells', 'phase', 'vs_baselines', 'vs_baselines_pooled')}
+    return {'tmp': tmp, 'feats': feats, 'proc': proc, 'root': root, 'broot': broot,
+            'out': out, **res}
+
+
+class TestBaselines:
+    def test_discover_baselines(self, bstudy):
+        b = agg.discover_baselines(bstudy['broot'])
+        assert len(b) == 4                         # nbeats dir has no summary yet
+        assert set(b['cell']) == {agg.BASELINE_CELL}
+        det = b.groupby('model')['deterministic'].agg(set).to_dict()
+        assert det == {'ets_mint': {True}, 'lightgbm': {False}}
+        assert agg.discover_baselines(bstudy['tmp'] / 'nope').empty
+        assert agg.discover_baselines(None).empty
+
+    def test_label_mismatch_is_loud(self, tmp_path, bstudy):
+        _write_baseline(tmp_path / 'lightgbm' / 'O1' / 'seed_1', bstudy['feats'], 'O1',
+                        'lightgbm', 1, 1.0, summary_overrides={'origin': 'O2'})
+        with pytest.raises(ValueError, match='path says'):
+            agg.discover_baselines(tmp_path)
+
+    def test_runs_and_cells_include_baselines(self, bstudy):
+        runs = bstudy['runs']
+        base = runs[runs['cell'] == agg.BASELINE_CELL]
+        assert len(base) == 4 and base['wrmsse_recomputed'].notna().all()
+        assert base['abs_diff'].max() <= 1e-6       # baseline scores are re-derived too
+        cells = bstudy['cells']
+        lg = cells[(cells['model'] == 'lightgbm') & (cells['origin'] == 'O1')].iloc[0]
+        assert lg['n_seeds'] == 2 and lg['seeds'] == '7,42'
+        # no stride, so no aliasing prediction
+        assert agg.BASELINE_CELL not in set(bstudy['phase']['cell'])
+
+    def test_pairing(self, bstudy):
+        vs = bstudy['vs_baselines']
+        got = sorted(zip(vs['baseline'], vs['origin'], vs['seed'], vs['baseline_seed']))
+        assert got == sorted([('lightgbm', 'O1', 42, 42), ('lightgbm', 'O2', 42, 42),
+                              # deterministic ETS pairs with every Mamba seed at O1
+                              ('ets_mint', 'O1', 42, 42), ('ets_mint', 'O1', 1, 42)])
+        assert (vs['mamba_cell'] == 's5_cov').all()
+
+    def test_deltas(self, bstudy):
+        vs = bstudy['vs_baselines']
+        for _, r in vs.iterrows():
+            assert r['delta'] == pytest.approx(r['mamba_wrmsse'] - r['baseline_wrmsse'],
+                                               abs=5e-6)
+            assert r['ci_low'] <= r['delta'] <= r['ci_high']
+            assert 0 < r['p_value'] <= 1
+        # Mamba s5_cov forecasts the noise-free mean (scale 1.0); the baselines
+        # are scaled 1.25 / 1.4, so Mamba wins every pair.
+        assert (vs['delta'] < 0).all()
+        ets = vs[vs['baseline'] == 'ets_mint']
+        assert ets['baseline_wrmsse'].nunique() == 1      # one ETS run, two pairs
+
+    def test_pooled(self, bstudy):
+        p = bstudy['vs_baselines_pooled'].set_index('baseline')
+        assert p.loc['lightgbm', 'n_pairs'] == 2 and p.loc['ets_mint', 'n_pairs'] == 2
+        assert (p['n_mamba_better'] == 2).all()
+        vs = bstudy['vs_baselines']
+        assert p.loc['ets_mint', 'mean_delta'] == pytest.approx(
+            vs[vs['baseline'] == 'ets_mint']['delta'].mean())
+
+    def test_markdown(self, bstudy):
+        md = (bstudy['out'] / 'stride_study.md').read_text()
+        assert '## (e) Mamba (s5_cov) vs each baseline' in md
+        assert 'pairs with every Mamba seed' in md
+
+    def test_no_baselines_root_means_no_section(self, bstudy, tmp_path):
+        out = tmp_path / 'o'
+        assert agg.main(['--root', str(bstudy['root']), '--out', str(out),
+                         '--baselines-root', '', '--n-boot', '10',
+                         '--features', str(bstudy['proc'] / 'features.parquet'),
+                         '--proc-dir', str(bstudy['proc'])]) == 0
+        assert not (out / 'vs_baselines.csv').exists()
+        assert '## (e)' not in (out / 'stride_study.md').read_text()
