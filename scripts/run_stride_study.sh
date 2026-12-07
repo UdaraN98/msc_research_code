@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Stride study (paper batch A): Mamba Stage-1, 2x2 design
-#     stride {7, 5}  x  known-future covariates {off, on}
+# Stride study: Stage-1 direct multi-step models over stride cells.
+#   batch A: Mamba, 2x2  stride {7, 5}  x  known-future covariates {off, on}
+#   batch B: + MODEL in {s4_global, lstm_global, mlp_global}, and cells
+#            s8_* (P+1), s14_* (g=7, half the windows), s{5,7}_cov_cm
+#            (count-matched via train.max_windows)
 # over rolling origins x seeds, ONE INTERPRETER PER RUN (see
 # run_task1_regeneration.sh for why: shared-process state silently corrupted
 # `erm` and NaN'd four other variants in the first regeneration).
@@ -15,6 +18,15 @@
 #   ./scripts/run_stride_study.sh                           # O1 O2 x 42 1 7 x 4 cells
 #   RESUME=1 ./scripts/run_stride_study.sh                  # skip completed runs
 #   ORIGINS=O3 CELLS="s7_nocov s5_cov" ./scripts/run_stride_study.sh   # Day-10 unseal
+#   MODEL=lstm_global CELLS="s7_cov s5_cov" ./scripts/run_stride_study.sh  # batch B
+#
+# MODEL (batch B) picks the network family passed to train_stage1.py --model:
+# mamba_global (default) | s4_global | lstm_global | mlp_global.  Output root:
+#   mamba_global : ${ART}/${O}/${C}/seed_${SEED}          (unchanged: batch A
+#                  and RESUME depend on this exact layout)
+#   any other    : ${ART}/${MODEL}/${O}/${C}/seed_${SEED}
+# The lock and the default LOG live in that root, so a batch for one model
+# never blocks, or truncates the log of, a batch for another model.
 #
 # The final origin O3 is sealed until the freeze: it is NOT in the default
 # ORIGINS, and running it requires UNSEAL_O3=1.
@@ -38,6 +50,7 @@ ART=${ART:-artifacts/stride}
 ORIGINS=${ORIGINS:-O1 O2}
 SEEDS=${SEEDS:-42 1 7}
 CELLS=${CELLS:-s7_nocov s7_cov s5_nocov s5_cov}
+MODEL=${MODEL:-mamba_global}
 RESUME=${RESUME:-0}
 EXTRA=${EXTRA:-}          # smoke tests only, e.g. EXTRA="--n-series 100 --epochs 2"
 
@@ -46,9 +59,15 @@ if [ -z "${STRIDE_FROZEN:-}" ]; then
   cd "$(dirname "$0")/.."
   local MAIN; MAIN=$(pwd)
   case "$ART" in /*) ;; *) ART="${MAIN}/${ART}" ;; esac
-  LOG=${LOG:-${ART}/stride_study.log}
+  case "$MODEL" in
+    mamba_global) ROOT="$ART" ;;
+    s4_global|lstm_global|mlp_global) ROOT="${ART}/${MODEL}" ;;
+    *) echo "REFUSING: unknown MODEL=${MODEL} (mamba_global|s4_global|lstm_global|mlp_global)" >&2
+       exit 1 ;;
+  esac
+  LOG=${LOG:-${ROOT}/stride_study.log}
   case "$LOG" in /*) ;; *) LOG="${MAIN}/${LOG}" ;; esac
-  mkdir -p "$ART"
+  mkdir -p "$ROOT"
   say(){ echo "$(date '+%F %T')  $*" | tee -a "$LOG"; }
 
   if [ -n "$(git status --porcelain)" ]; then
@@ -71,31 +90,32 @@ if [ -z "${STRIDE_FROZEN:-}" ]; then
   ln -sf "${MAIN}/data/processed/features.parquet" "${WT}/data/processed/features.parquet"
   # One batch per output tree. mkdir is atomic; the frozen runner removes the
   # lock on exit.  A stale lock (crash) is removed by hand after checking.
-  if ! mkdir "${ART}/.lock" 2>/dev/null; then
-    say "REFUSING: ${ART}/.lock exists — another batch is running into ${ART}"; exit 1
+  if ! mkdir "${ROOT}/.lock" 2>/dev/null; then
+    say "REFUSING: ${ROOT}/.lock exists — another batch is running into ${ROOT}"; exit 1
   fi
   # Truncate only now: a refused launch must not wipe a running batch's log.
   [ "$RESUME" = 1 ] || : > "$LOG"
   STRIDE_FROZEN=1 MAIN="$MAIN" SHA="$SHA" WT="$WT" ART="$ART" LOG="$LOG" \
     ORIGINS="$ORIGINS" SEEDS="$SEEDS" CELLS="$CELLS" RESUME="$RESUME" EXTRA="$EXTRA" \
+    MODEL="$MODEL" ROOT="$ROOT" \
     exec bash "${WT}/scripts/run_stride_study.sh"
 fi
 
 # ── frozen runner: executing the worktree copy at $SHA ──────────────────────
 say(){ echo "$(date '+%F %T')  $*" | tee -a "$LOG"; }
-trap 'rmdir "${ART}/.lock" 2>/dev/null' EXIT
+trap 'rmdir "${ROOT}/.lock" 2>/dev/null' EXIT
 cd "$WT"
 if [ "$(git rev-parse HEAD)" != "$SHA" ] || [ -n "$(git status --porcelain)" ]; then
   say "REFUSING: frozen worktree $WT is not a clean checkout of $SHA"; exit 1
 fi
 local PY="${MAIN}/.venv/bin/python"
-say "STRIDE STUDY START  sha=${SHA}  worktree=${WT}  extra=[${EXTRA}]  origins=[${ORIGINS}]  seeds=[${SEEDS}]  cells=[${CELLS}]  resume=${RESUME}"
+say "STRIDE STUDY START  model=${MODEL}  sha=${SHA}  worktree=${WT}  root=${ROOT}  extra=[${EXTRA}]  origins=[${ORIGINS}]  seeds=[${SEEDS}]  cells=[${CELLS}]  resume=${RESUME}"
 
 local n_ok=0 n_fail=0 n_skip=0 SEED O C dir tag t0 rc el w
 for SEED in $SEEDS; do
   for O in $ORIGINS; do
     for C in $CELLS; do
-      dir="${ART}/${O}/${C}/seed_${SEED}"
+      dir="${ROOT}/${O}/${C}/seed_${SEED}"
       tag="seed ${SEED}  ${O}  ${C}"
       if [ "$RESUME" = 1 ] && [ -f "${dir}/stage1_summary.json" ]; then
         # Only reuse a run made from this exact commit.
@@ -107,7 +127,7 @@ for SEED in $SEEDS; do
       rm -rf "$dir"; mkdir -p "$dir"
       t0=$SECONDS
       "$PY" -u scripts/train_stage1.py \
-          --config "configs/stride_${C}.yaml" --origin "$O" --seed "$SEED" \
+          --model "$MODEL" --config "configs/stride_${C}.yaml" --origin "$O" --seed "$SEED" \
           --artifacts-dir "$dir" $EXTRA >>"${dir}/run.log" 2>&1
       rc=$?
       el=$((SECONDS - t0))
