@@ -44,13 +44,45 @@ The hourly wide frame of all kept clients is cached at
 data/processed/electricity_hourly_v2.parquet (git-ignored); the client draw
 and the long frame are rebuilt from it on every load.
 
-Rolling origins (H = 24 h)
---------------------------
-Same scheme as m5_baselines.data.splits, in hours: test window = one calendar
-day, val = the day before, train = strictly before val, nothing after test.
-    O1  test 2014-12-29 00:00-23:00   development
-    O2  test 2014-12-30 00:00-23:00   development
-    O3  test 2014-12-31 00:00-23:00   final, sealed
+Rolling origins (H = 24 h, issued from every hour of the test day)
+------------------------------------------------------------------
+Each origin names a TEST DAY.  A 24-hour-ahead forecast is issued from every
+hour h = 0..23 of it: issue time tau_h = test_start + h, context = the actuals
+before tau_h (train + val + the test-day hours already observed at tau_h),
+target = [tau_h, tau_h + 24).  Evaluating at every origin, as Saleem et al.
+(2026) do, is what exposes PARTIAL aliasing: a stride with g = gcd(s, 24) < 24
+trains 24/g of the phases, and only issue hours on an untrained phase rotate.
+With a single midnight issue time per day that was invisible (hour 0 happens
+to be a trained phase for s8, s25 and s23).
+
+So the actuals window ("test") spans N_ISSUE_HOURS - 1 + H = 47 hours,
+test_start .. test_start + 46 h.  val = the 24 hours before test_start (the
+day before), train = strictly before val, and rows after the last target hour
+are dropped.  The model is trained once per origin on train (+ val for early
+stopping / scales); only inference is repeated per issue hour.
+
+    O1  test day Tue 2014-11-18  (actuals to Wed 11-19 22:00)   development
+    O2  test day Tue 2014-11-25  (actuals to Wed 11-26 22:00)   development
+    O3  test day Tue 2014-12-02  (actuals to Wed 12-03 22:00)   final, sealed
+
+Why these days: one week apart and on the same weekday, so the three origins
+differ by season drift only, not by weekday mix; all in the ordinary
+mid-November / early-December stretch, away from the Christmas/New-Year
+period (the old origins, Dec 29-31, sat in a holiday week, next to the
+Dec 25 collapse to ~60 % of normal load) and from the October DST change
+(2014-10-26).  Portuguese public holidays in 2014: Jan 1, Apr 18 (Good
+Friday), Apr 20 (Easter), Apr 25, May 1, Jun 10, Aug 15, Dec 8, Dec 25.  Four
+holidays were suspended 2013-2015 (Law 23/2012; restored by Law 8/2016):
+Corpus Christi, Oct 5, Nov 1 and Dec 1 -- so Mon 2014-12-01, O3's val day,
+was an ordinary working day (and the 100-client daily total shows no dip on
+it).  Nearest holiday after O3's window: Mon 2014-12-08.  Every context,
+val day and 47-hour target window above is a regular working week.
+
+Origins are evaluated independently: each is an expanding-window split, so a
+later origin's training set includes an earlier origin's test window (e.g.
+O2 trains on Nov 18-19).  That is the usual rolling-origin design and leaks
+nothing: no origin ever sees data at or after its own test_start in training,
+and inference contexts only ever see hours before their issue time.
 """
 from __future__ import annotations
 
@@ -64,7 +96,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .splits import DEFAULT_ORIGIN, SplitDays, rolling_origin_split
+from .splits import DEFAULT_ORIGIN, ORIGINS
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +113,11 @@ PERIOD = 24              # daily seasonality in hours
 HORIZON = 24             # one day ahead
 CLIENT_SEED = 20112014   # fixed DATA seed: which clients, not training randomness
 DEFAULT_N_CLIENTS = 100
+# Rolling origins: test day per origin (issue hours 00:00..23:00 of that day).
+# See the module docstring for the choice and the holiday check.
+ORIGIN_TEST_DAYS = {'O1': '2014-11-18', 'O2': '2014-11-25', 'O3': '2014-12-02'}
+N_ISSUE_HOURS = PERIOD   # one forecast from every hour of the test day
+assert set(ORIGIN_TEST_DAYS) == set(ORIGINS)   # same names as the M5 origins (CLI choices)
 
 _CLIENT_RE = re.compile(r'^MT_\d{3}$')
 
@@ -227,27 +264,60 @@ def load_electricity(n_clients: int = DEFAULT_N_CLIENTS, client_seed: int = CLIE
 # ── rolling origins ─────────────────────────────────────────────────────────
 @dataclass(frozen=True)
 class SplitHours:
-    """SplitDays in hour indices (t) plus the matching timestamps."""
-    days: SplitDays
+    """Timestamps of one origin's split.
+
+    val, test_day and test are inclusive (first, last) hour pairs; test is the
+    actuals window the issue-hour forecasts are scored on (47 hours).
+    """
+    origin: str
     train_end: pd.Timestamp
     val: tuple
+    test_day: tuple
     test: tuple
 
     @property
-    def origin(self) -> str:
-        return self.days.origin
+    def issue_times(self) -> pd.DatetimeIndex:
+        """Forecast issue times: every hour of the test day."""
+        return pd.date_range(self.test_day[0], self.test_day[1], freq='h')
+
+
+def eval_hours(horizon: int = HORIZON, n_issue: int = N_ISSUE_HOURS) -> int:
+    """Hours of actuals needed after test_start: n_issue - 1 + horizon (47)."""
+    return n_issue - 1 + horizon
 
 
 def split_electricity(df: pd.DataFrame, origin: str = DEFAULT_ORIGIN,
-                      horizon: int = HORIZON):
+                      horizon: int = HORIZON, n_issue: int = N_ISSUE_HOURS):
     """(train, val, test, SplitHours) for one origin; train < val < test, nothing after.
 
-    m5_baselines.data.splits.rolling_origin_split on the integer hour index
-    `t`, so the origin arithmetic is literally the M5 one, in hours.
+    test_start = ORIGIN_TEST_DAYS[origin] 00:00.  val = [test_start - horizon,
+    test_start), train = everything before val, test = the n_issue - 1 + horizon
+    hours from test_start (targets of every issue hour).  Raises unless every
+    client has a complete val and test window.
     """
-    tr, va, te, d = rolling_origin_split(df, horizon, origin, day_col='t')
-    if len(va['t'].unique()) != horizon or len(te['t'].unique()) != horizon:
-        raise ValueError('val/test windows are not a full horizon; is the hourly grid complete?')
-    ts = lambda part: (pd.Timestamp(part['date'].min()), pd.Timestamp(part['date'].max()))
-    sh = SplitHours(d, pd.Timestamp(tr['date'].max()), ts(va), ts(te))
+    if origin not in ORIGIN_TEST_DAYS:
+        raise ValueError(f'unknown origin {origin!r}; expected one of {sorted(ORIGIN_TEST_DAYS)}')
+    hour = pd.Timedelta(hours=1)
+    test_start = pd.Timestamp(ORIGIN_TEST_DAYS[origin])
+    n_eval = eval_hours(horizon, n_issue)
+    test_last = test_start + (n_eval - 1) * hour
+    val_start = test_start - horizon * hour
+    dates = pd.to_datetime(df['date'])
+    if dates.max() < test_last:
+        raise ValueError(f'origin {origin}: data end {dates.max()} is before the last '
+                         f'target hour {test_last} ({n_eval} h after {test_start})')
+    tr = df[dates < val_start].copy()
+    va = df[(dates >= val_start) & (dates < test_start)].copy()
+    te = df[(dates >= test_start) & (dates <= test_last)].copy()
+    n_ids = df['id'].nunique()
+    if (va.groupby('id').size().reindex(df['id'].unique()).ne(horizon).any()
+            or te.groupby('id').size().reindex(df['id'].unique()).ne(n_eval).any()
+            or va['id'].nunique() != n_ids or te['id'].nunique() != n_ids):
+        raise ValueError('val/test windows are not a full horizon for every client; '
+                         'is the hourly grid complete?')
+    sh = SplitHours(origin=origin,
+                    train_end=pd.Timestamp(tr['date'].max()),
+                    val=(val_start, test_start - hour),
+                    test_day=(test_start, test_start + (n_issue - 1) * hour),
+                    test=(test_start, test_last))
     return tr, va, te, sh

@@ -182,32 +182,54 @@ def frame():
 
 
 class TestOrigins:
+    HOUR = pd.Timedelta(hours=1)
+
     @pytest.mark.parametrize('origin,test_day', [
-        ('O1', '2014-12-29'), ('O2', '2014-12-30'), ('O3', '2014-12-31')])
+        ('O1', '2014-11-18'), ('O2', '2014-11-25'), ('O3', '2014-12-02')])
     def test_documented_windows(self, frame, origin, test_day):
         tr, va, te, sp = E.split_electricity(frame, origin)
         day = pd.Timestamp(test_day)
-        assert sp.test == (day, day + pd.Timedelta(hours=23))
-        assert sp.val == (day - pd.Timedelta(hours=24), day - pd.Timedelta(hours=1))
-        assert sp.train_end == day - pd.Timedelta(hours=25)
+        assert sp.test_day == (day, day + 23 * self.HOUR)
+        assert sp.test == (day, day + 46 * self.HOUR)          # 47 h of targets
+        assert sp.val == (day - 24 * self.HOUR, day - self.HOUR)
+        assert sp.train_end == day - 25 * self.HOUR
         assert sp.origin == origin
-        for part in (va, te):
-            assert part.groupby('id').size().eq(24).all()
+        assert list(sp.issue_times) == list(pd.date_range(day, periods=24, freq='h'))
+        assert va.groupby('id').size().eq(24).all()
+        assert te.groupby('id').size().eq(47).all()
+
+    def test_origins_are_weekly_tuesdays_away_from_holidays(self):
+        days = [pd.Timestamp(E.ORIGIN_TEST_DAYS[o]) for o in ('O1', 'O2', 'O3')]
+        assert all(d.day_name() == 'Tuesday' for d in days)
+        assert all(b - a == pd.Timedelta(days=7) for a, b in zip(days, days[1:]))
+        # Portuguese public holidays observed in 2014 (Nov 1 and Dec 1 were
+        # suspended 2013-2015), plus the Christmas period.
+        holidays = pd.to_datetime(['2014-12-08', '2014-12-24', '2014-12-25',
+                                   '2014-12-26', '2014-12-31'])
+        for d in days:
+            span = pd.date_range(d - pd.Timedelta(days=3), d + pd.Timedelta(days=2))
+            assert not span.isin(holidays).any()
+
+    def test_last_target_hour_must_exist(self, frame):
+        short = frame[frame['date'] <= pd.Timestamp('2014-11-19 21:00')]
+        with pytest.raises(ValueError, match='last target hour'):
+            E.split_electricity(short, 'O1')
 
     @pytest.mark.parametrize('origin', sorted(ORIGINS))
     def test_no_future_leak(self, frame, origin):
         tr, va, te, sp = E.split_electricity(frame, origin)
         assert tr['date'].max() < va['date'].min()
-        assert va['date'].max() < te['date'].min()
+        assert va['date'].max() < te['date'].min() == sp.test_day[0]
         for part in (tr, va, te):
             assert part['date'].max() <= sp.test[1]
         assert tr['date'].min() == E.START
 
-    def test_test_day_starts_at_midnight(self, frame):
-        """Day-aligned origins: every inference context ends at hour 0."""
+    def test_issue_hours_cover_every_phase(self, frame):
+        """Issue hours span all 24 hours of the day (not just midnight)."""
         for o in ORIGINS:
-            _, _, te, _ = E.split_electricity(frame, o)
+            _, _, te, sp = E.split_electricity(frame, o)
             assert te['date'].min().hour == 0
+            assert sorted(sp.issue_times.hour) == list(range(24))
 
     def test_split_is_deterministic(self, frame):
         a = E.split_electricity(frame, 'O1')
@@ -215,7 +237,12 @@ class TestOrigins:
         for x, y in zip(a[:3], b[:3]):
             pd.testing.assert_frame_equal(x, y)
 
-    def test_incomplete_grid_raises(self, frame):
-        broken = frame[~((frame['date'] == pd.Timestamp('2014-12-29 05:00')))]
+    @pytest.mark.parametrize('hole', ['2014-11-17 05:00', '2014-11-19 20:00'])
+    def test_incomplete_grid_raises(self, frame, hole):
+        broken = frame[~((frame['date'] == pd.Timestamp(hole)) & (frame['id'] == 'MT_001'))]
         with pytest.raises(ValueError, match='full horizon'):
             E.split_electricity(broken, 'O1')
+
+    def test_unknown_origin(self, frame):
+        with pytest.raises(ValueError, match='unknown origin'):
+            E.split_electricity(frame, 'O9')
