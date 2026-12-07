@@ -52,6 +52,7 @@ day, val = the day before, train = strictly before val, nothing after test.
 from __future__ import annotations
 
 import logging
+import os
 import re
 import zipfile
 from dataclasses import dataclass
@@ -164,9 +165,13 @@ def hourly_wide(raw_dir=RAW_DIR, processed_dir=PROCESSED_DIR, rebuild: bool = Fa
         wide15 = parse_raw(fh)
     w = select_clients(to_hourly(wide15), start, end)
     cache.parent.mkdir(parents=True, exist_ok=True)
-    tmp = cache.with_name(cache.name + '.tmp')
+    # Per-process temp name + atomic rename: two batches (different MODELs)
+    # sharing one frozen worktree may both build the cache on their first run;
+    # each writes a complete file and the last rename wins with identical data.
+    # (Ends in .parquet so a crash leftover is git-ignored, not a dirty tree.)
+    tmp = cache.with_name(f'{cache.stem}.{os.getpid()}.tmp.parquet')
     w.to_parquet(tmp)
-    tmp.replace(cache)                     # atomic: never a half-written cache
+    tmp.replace(cache)
     logger.info(f'Electricity: cached {w.shape} → {cache}')
     return w
 
