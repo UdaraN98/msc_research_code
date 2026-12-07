@@ -10,6 +10,12 @@
 #       --config configs/elec_stride_s25_nocov.yaml --origin O1 --seed 42 \
 #       --artifacts-dir artifacts/stride/electricity/lstm_global/O1/s25_nocov/seed_42
 # or the batch: DATASET=electricity MODEL=lstm_global ./scripts/run_stride_study.sh
+# MLP, LSTM and S4 run all 10 elec_stride_* cells; Mamba (the costliest family)
+# runs only s24 vs s25, with and without covariates:
+#   DATASET=electricity MODEL=mamba_global \
+#       CELLS="s24_nocov s24_cov s25_nocov s25_cov" ./scripts/run_stride_study.sh
+# Evaluation: trained once, then forecasts issued from all 24 hours of the test
+# day and scored per issue hour (scripts/train_electricity.py).
 forecast:
   horizon: 24
 train:

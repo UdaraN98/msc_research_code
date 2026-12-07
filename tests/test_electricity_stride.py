@@ -298,6 +298,14 @@ def test_runner_dataset_switch():
         assert c in src                             # default electricity cells
 
 
+def test_mamba_cell_subset_is_documented():
+    """Mamba runs s24 vs s25 only on electricity (a runtime choice, not code)."""
+    usage = 'CELLS="s24_nocov s24_cov s25_nocov s25_cov"'
+    assert usage in RUNNER.read_text()
+    for cell in CELLS:
+        assert usage in (ROOT / 'configs' / f'elec_stride_{cell}.yaml').read_text(), cell
+
+
 def test_runner_refuses_unknown_dataset():
     r = subprocess.run(['bash', str(RUNNER)], env={'DATASET': 'cifar', 'PATH': '/usr/bin:/bin'},
                        capture_output=True, text=True, timeout=30)

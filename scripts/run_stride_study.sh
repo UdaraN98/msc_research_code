@@ -36,6 +36,13 @@
 # so it can never collide with an M5 tree.  EXTRA="--n-series N" sets the
 # client count (train_electricity.py default: 100).
 #   DATASET=electricity MODEL=lstm_global ./scripts/run_stride_study.sh
+# MLP, LSTM and S4 run all 10 default electricity cells.  Mamba (the costliest
+# family) runs only s24 vs s25, with and without covariates:
+#   DATASET=electricity MODEL=mamba_global \
+#       CELLS="s24_nocov s24_cov s25_nocov s25_cov" ./scripts/run_stride_study.sh
+# Each electricity run trains once and forecasts from all 24 hours of the test
+# day (issue-hour evaluation, scripts/train_electricity.py); test days are the
+# Tuesdays 2014-11-18 / 11-25 / 12-02 (O1 / O2 / O3).
 #
 # The final origin O3 is sealed until the freeze: it is NOT in the default
 # ORIGINS, and running it requires UNSEAL_O3=1.
