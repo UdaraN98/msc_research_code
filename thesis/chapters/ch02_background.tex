@@ -1,0 +1,262 @@
+% Chapter 2 — Background
+% Sources: research_notes/Stride aliasing novelty check/*.md (verified citations),
+%   reports/Stride aliasing novelty check.md.
+\chapter{Background}
+\label{ch:background}
+
+This chapter reviews the background the thesis builds on. It covers:
+\begin{itemize}[noitemsep]
+  \item retail demand forecasting and the M5 competition;
+  \item hierarchical forecasting and reconciliation;
+  \item global deep forecasting models and how they are trained on windows;
+  \item state space models, from classical to selective;
+  \item recent work on how the sampling of training windows interacts with seasonality;
+  \item how forecasts are evaluated and compared.
+\end{itemize}
+It closes by identifying the gaps that the research questions address.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Retail demand forecasting and the M5 competition}
+
+Retail demand at the level of an individual product in an individual store is
+hard to forecast. Most items sell a few units a day or none at all, so the
+series are intermittent and their distribution is heavily skewed towards zero.
+Demand also follows strong weekly cycles, and it is moved by prices, promotions,
+holidays and benefit payment days. Decisions, however, are made at many levels
+at once: stock is ordered per item and store, while budgets and staffing are set
+per department, category or store. Forecasts are therefore needed across a
+hierarchy.
+
+The M5 competition~\citep{makridakis2022m5} brought these features together at
+scale. It used 42{,}840 hierarchical series derived from daily sales of 3{,}049
+Walmart products in ten stores, and scored entries with a weighted, scaled
+error over twelve hierarchy levels (Section~\ref{sec:background-eval}). The
+competition gave three findings that frame this thesis:
+\begin{itemize}[noitemsep]
+  \item \textbf{Global gradient-boosted trees dominated.} The winning entry
+        combined LightGBM models~\citep{ke2017lightgbm} trained across many
+        series with engineered features, and LightGBM appeared in most top entries.
+  \item \textbf{Machine learning beat statistical methods.} The best entries
+        clearly beat the strongest statistical benchmark, bottom-up exponential
+        smoothing, by more than 20\%.
+  \item \textbf{Deep models competed only with many features.} The third-placed
+        entry, a set of recurrent networks, used about a hundred input features.
+\end{itemize}
+A model that reads mostly raw sales and is still competitive with LightGBM would
+therefore be a notable result.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Hierarchical forecasting and reconciliation}
+\label{sec:background-hier}
+
+When series form a hierarchy, forecasts made independently for each node are
+generally \emph{incoherent}: the forecasts of the children do not add up to the
+forecast of their parent. The simplest coherent approach, \emph{bottom-up},
+forecasts only the bottom level and aggregates. It is unbiased but ignores any
+information that is clearer at aggregate levels.
+
+\emph{Reconciliation} methods instead forecast every node and then adjust the
+forecasts to be coherent. The optimal-combination approach~\citep{hyndman2011optimal}
+and its trace-minimising generalisation, MinT~\citep{wickramasuriya2019optimal},
+project all-level base forecasts onto the coherent subspace using an estimate of
+the base-forecast error covariance. Panagiotelis et al.~\citep{panagiotelis2021forecast}
+give a geometric account of when, and why, such projections improve accuracy.
+
+More recent work makes reconciliation part of training. Deep models are
+trained end to end so that their outputs are coherent, or close to coherent,
+by construction~\citep{rangapuram2021end,han2021simultaneously}.
+Chapter~\ref{ch:reconciliation} defines the methods tested in this thesis.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Global deep forecasting models}
+\label{sec:background-deep}
+
+\subsection{Global models and windowed training}
+
+A \emph{global} model is a single model fitted across many series, as opposed to
+one model per series. Global models can learn patterns shared across series and
+cope with short or sparse histories. Montero-Manso and
+Hyndman~\citep{montero2021principles} give a theoretical account of when they
+should be expected to work.
+
+Deep global models are trained on \emph{windows}: pairs of a context (the most
+recent $L$ observations) and a target (the next $H$ observations), cut from each
+series. The standard practice is to slide the window along each series. A
+review of recurrent networks for forecasting~\citep{hewamalage2021recurrent}
+describes this moving-window scheme. The step between successive windows, the
+\emph{stride}, is usually one, but it is often increased to reduce the number of
+training windows and so the cost of training.
+
+\subsection{Multi-step strategies}
+
+A model can produce an $H$-step forecast in two ways:
+\begin{itemize}[noitemsep]
+  \item \textbf{recursively}, predicting one step and feeding its prediction
+        back as input;
+  \item \textbf{directly}, emitting all $H$ steps at once, for instance from a
+        multi-output head.
+\end{itemize}
+Ben Taieb et al.~\citep{bentaieb2012review} compared these strategies on the NN5
+competition data, which has strong weekly seasonality. They found
+multiple-output strategies most accurate, and accuracy improved further when
+the seasonality was removed first.
+
+In a direct model, each output position is in effect its own predictor for a
+fixed lead time. Chapter~5 shows that this property is what makes a particular
+failure possible.
+
+\subsection{Known-future covariates}
+
+Some inputs are known in advance for the forecast period, most obviously the
+calendar: the day of the week, holidays, scheduled events. Several deep
+forecasters feed these values to the model for each forecast step:
+\begin{itemize}[noitemsep]
+  \item DeepAR~\citep{salinas2020deepar} adds day-of-week, month and age
+        features to its recurrent inputs;
+  \item Temporal Fusion Transformers~\citep{lim2021temporal} treat known-future
+        inputs as a separate input type with their own selection mechanism.
+\end{itemize}
+Calendar covariates are widely assumed to help. Whether they help in every
+training regime, and in particular when the training windows themselves
+restrict which calendar positions are seen, has not been examined.
+
+\subsection{N-BEATS and recurrent models}
+
+Two of the baselines in this thesis are pure deep forecasters:
+\begin{itemize}[noitemsep]
+  \item \textbf{N-BEATS}~\citep{oreshkin2020nbeats} stacks fully connected
+        blocks that output basis-expansion coefficients. Its interpretable
+        variant uses polynomial trend and Fourier seasonality bases.
+  \item \textbf{LSTMs}~\citep{hochreiter1997long} remain a standard recurrent
+        baseline.
+\end{itemize}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{State space models}
+\label{sec:background-ssm}
+
+\subsection{From classical to structured state space models}
+
+State space models describe an observed series through a latent state that
+evolves over time. In forecasting they are familiar from exponential smoothing,
+which has an exact state space formulation~\citep{hyndman2008forecasting}.
+
+A different line of work uses linear state space layers as building blocks of
+deep sequence models. The structured state space sequence model,
+S4~\citep{gu2022efficiently}, showed that a carefully parameterised and
+initialised linear state space layer can model very long dependencies. A time-invariant
+layer can also be computed as a long convolution, which makes training
+efficient. Its diagonal variant, S4D~\citep{gu2022s4d}, simplifies the
+parameterisation with little loss of accuracy.
+
+\subsection{Selective state space models}
+
+Mamba~\citep{gu2023mamba} makes the state space parameters functions of the
+input, so that the layer can choose, step by step, what to keep in its state
+and what to discard. This \emph{selectivity} gives the model a content-dependent
+behaviour that time-invariant layers lack. The price is that the convolutional
+computation no longer applies, and the recurrence must be computed as a scan.
+On GPUs this is done with custom kernels. Elsewhere, including on the
+Apple-silicon hardware used in this thesis, it falls back to a slower
+sequential loop.
+
+\subsection{State space models for forecasting}
+
+State space layers have been applied to forecasting in several recent models,
+for example SpaceTime~\citep{zhang2023spacetime} and
+S-Mamba~\citep{wang2025smamba}. They are evaluated almost entirely on the
+standard long-horizon benchmarks: electricity, traffic, weather and the
+transformer temperature datasets. A search of this literature (see the
+literature report in the repository) found no state space model evaluated on
+M5 or on any hierarchical retail data, and none compared with LightGBM. Nor did
+any of these papers state how their training windows were sampled.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Window sampling, phase and shortcuts}
+\label{sec:background-phase}
+
+\paragraph{Phase support.} Saleem et al.~\citep{saleem2026phase} recently showed
+that the stride of the training windows determines which seasonal phases appear
+in training. With stride $q$ and period $P$, training windows start, and their
+contexts end, on only $P / \gcd(q, P)$ of the $P$ phases. Evaluated at every
+forecast origin, models trained with a stride equal to the period are less
+accurate than models trained with the nearest coprime stride, even with equal
+numbers of training windows.
+
+They show this for linear, tree-based and small neural forecasters, mostly on
+electricity load, and leave recurrent, convolutional and transformer models to
+future work. They give no account of \emph{how} the models fail. They also do not
+consider calendar covariates, and offer no way to detect the failure from a
+model's forecasts.
+
+\paragraph{Aliasing.} The effect is a form of aliasing: sampling a periodic
+signal at an interval that shares a factor with its period reveals only part of
+the cycle. In deep learning, Zhang~\citep{zhang2019making} showed that strided
+subsampling inside convolutional networks breaks shift equivariance for the
+same reason.
+
+\paragraph{Shortcut learning.} Geirhos et al.~\citep{geirhos2020shortcut}
+describe \emph{shortcut learning}: a network relies on a cue that predicts the
+target perfectly on the training distribution but fails under a shift. Chapter~5
+argues that stride aliasing creates exactly such a cue, the position of an
+output within the forecast. Unlike most shortcuts, this one is produced by the
+training procedure rather than by the data.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Evaluating and comparing forecasts}
+\label{sec:background-eval}
+
+\paragraph{Scaled errors.} Errors for many series of different scales are
+usually compared after scaling by the in-sample error of a simple benchmark.
+The mean absolute scaled error~\citep{hyndman2006another} is the best-known
+example. The M5 competition used its squared-error analogue, the root mean
+squared scaled error (RMSSE), weighted by dollar sales and averaged over the
+twelve hierarchy levels (WRMSSE, Section~\ref{sec:metric}).
+
+\paragraph{Comparing two forecasts.} The Diebold--Mariano
+test~\citep{diebold1995comparing} compares the expected losses of two forecasts
+from their loss differential, allowing for autocorrelation. It tests a specific
+loss on a specific set of forecast errors. When the reported metric is a
+weighted combination of errors at several levels of a hierarchy, a test on the
+bottom-level errors alone answers a different question. Chapter~\ref{ch:framework}
+replaces it with a bootstrap of the exact metric difference, using a block
+bootstrap~\citep{kunsch1989jackknife} to respect dependence in time, and Holm's
+correction~\citep{holm1979simple} for multiple comparisons.
+
+\paragraph{Evaluation pitfalls.} Hewamalage et al.~\citep{hewamalage2023forecast}
+catalogue common errors in forecast evaluation by machine learning
+practitioners, covering how data are partitioned (fixed against rolling
+origins), the choice of error measure, statistical testing, and
+non-stationarity. Two of their points recur in this thesis.
+Evaluating on a single origin risks tuning to that window. Evaluation origins
+must also be varied for a sampling problem to show up at all: if every test
+origin shares a phase with the training windows, the failure of
+Chapter~5 is never penalised.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Gaps and research questions}
+\label{sec:rqs}
+
+The review leaves four gaps, which define the research questions of this thesis.
+
+\begin{enumerate}[label=\textbf{RQ\arabic*.},leftmargin=*]
+  \item \textbf{State space models on hierarchical retail demand.} Selective
+        state space models have not been evaluated on M5 or similar data, nor
+        compared with the LightGBM models that dominate it. \emph{Can a state
+        space model match strong established forecasters on hierarchical
+        retail demand?} (Chapter~\ref{ch:baselines})
+  \item \textbf{How window sampling fails deep forecasters.} The phase-support
+        effect is established for simple models, but the mechanism in deep
+        direct multi-step models, its interaction with calendar covariates and
+        its detection are not. \emph{How does stride aliasing affect deep
+        sequence forecasters, why do covariates not repair it, and how can it
+        be detected?} (Chapter~5)
+  \item \textbf{Reconciliation for deep forecasters.} Post-hoc and trainable
+        reconciliation are well developed, but their benefit over a strong deep
+        bottom-level model is not established. \emph{Does reconciliation improve a
+        deep forecaster on a single-store hierarchy?}
+        (Chapter~\ref{ch:reconciliation})
+  \item \textbf{Reproducibility.} \emph{What failure modes threaten the validity
+        of such experiments, and what safeguards prevent them?}
+        (Chapter~\ref{ch:reproducibility})
+\end{enumerate}
