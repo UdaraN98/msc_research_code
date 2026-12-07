@@ -22,7 +22,14 @@ train:
   early_stopping:
     enabled: false
 models:
+  # Same fixed budget for every family (scripts/train_stage1.py --model).
   mamba_global:
+    epochs: 10
+  s4_global:
+    epochs: 10
+  lstm_global:
+    epochs: 10
+  mlp_global:
     epochs: 10
 future_covariates:
   enabled: true

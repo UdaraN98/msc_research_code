@@ -1,0 +1,45 @@
+# Stride study (paper, sprint batch B) — stride 14, future covariates nocov.
+#
+# stride 14 = 2P: g = gcd(14,7) = 7, exactly as phase-locked as stride 7
+#   (every window ends on the same weekday) but with half the windows.  If
+#   s14 behaves like s7 rather than worse, window count is not what drives
+#   the stride-7 failure.
+#
+# Training windows on full CA_1 (holdout_val rows, y.sum()>0 filter):
+#   stride      5        7        8       14
+#   O1    647,590  463,680  405,385  232,275
+#   O2    663,302  474,593  414,493  237,731
+#
+# Every cell trains a FIXED 10 epochs on a genuinely held-out val split; the
+# per-epoch val loss is recorded but not used to stop.  Early stopping (patience
+# 2) was tried first and dropped: it fires only where val is noisy, i.e. on the
+# stride-5 cells and not on the phase-locked stride-7 ones (whose WRMSSE is the
+# same at 1 or 7 epochs), so it confounded the 2x2 (O1 s5_cov stopped at epoch
+# 2: 0.827; O2 s5_cov ran all 10: 0.585).  Archived in
+# artifacts/stride/_archive_es_patience2/.
+#
+# Run per origin/seed; --model mamba_global (default) | s4_global | lstm_global
+# | mlp_global.  scripts/run_stride_study.sh puts non-Mamba runs under <ART>/<model>/.
+#   uv run python scripts/train_stage1.py --config configs/stride_s14_nocov.yaml \
+#       --origin O1 --seed 42 --artifacts-dir artifacts/stride/O1/s14_nocov/seed_42
+train:
+  autocast: false
+  compile:  false
+  stride:   14
+  holdout_val: true
+  early_stopping:
+    enabled: false
+models:
+  # Same fixed budget for every family (scripts/train_stage1.py --model).
+  mamba_global:
+    epochs: 10
+  s4_global:
+    epochs: 10
+  lstm_global:
+    epochs: 10
+  mlp_global:
+    epochs: 10
+future_covariates:
+  enabled: false
+inference:
+  phase_aligned: false
