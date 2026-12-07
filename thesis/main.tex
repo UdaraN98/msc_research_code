@@ -1,0 +1,47 @@
+% MSc thesis — main file.  Builds on Overleaf / TeX Live (pdflatex + bibtex).
+% Chapter files live in chapters/; each is \input here.  Chapters not yet
+% drafted are kept as one-line placeholders so the build never breaks.
+\documentclass[12pt,a4paper,oneside]{report}
+
+\usepackage[margin=2.5cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{multirow}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{setspace}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+
+\onehalfspacing
+\newcommand{\code}[1]{\texttt{#1}}
+
+\title{Selective State Space Models for Hierarchical Retail Demand Forecasting:\\
+Stride Aliasing, Calendar Covariates and Reconciliation}
+\author{Udara Nilupul Bandara}
+\date{2027}
+
+\begin{document}
+\maketitle
+\tableofcontents
+
+\chapter{Introduction}            % TODO: draft after the freeze
+\chapter{Background}              % TODO
+\input{chapters/ch03_data_framework}
+\input{chapters/ch04_baselines_ssms}
+\chapter{Stride Aliasing}         % TODO: from the paper draft
+\input{chapters/ch06_reconciliation}
+\input{chapters/ch07_reproducibility}
+\chapter{Discussion and Limitations}  % TODO
+\chapter{Conclusion}              % TODO
+
+\bibliographystyle{plainnat}
+\bibliography{refs}
+\end{document}

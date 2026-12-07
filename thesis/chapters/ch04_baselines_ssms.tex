@@ -1,0 +1,291 @@
+% Chapter 4 — Baselines and state space models
+% Sources: artifacts/benchmark_results.md (June baselines),
+%   artifacts/ssm_benchmark_results.md (June SSMs), report/supervision_report_v3.tex,
+%   artifacts/audit/BASELINE_AUDIT.md + artifacts/audit/summary_full.csv (corrected
+%   baselines), artifacts/G15_study/seed_*/reconciliation_study.md (posthoc_bu rows
+%   = corrected Mamba), STAGE1_RESULTS.md, PHASE0_FINDINGS.md.
+% TODO after the freeze: add development-origin (O1/O2) results from batch C and
+%   the stride study, and the final O3 results.
+\chapter{Baselines and State Space Models}
+\label{ch:baselines}
+
+This chapter answers the first research question: \emph{can state space models
+match strong established forecasters on hierarchical retail demand?} It presents
+the baselines, the two state space models, and the results as they developed.
+
+The final answer is yes, in the sense of parity. A Mamba model that reads only
+raw sales plus fifteen calendar covariates matches a LightGBM model built on
+forty-eight engineered features. It does not beat it.
+
+Getting to that answer took two corrections. First, the state space models'
+early, very poor results came from the weekly-phase defect analysed in
+Chapter~5, not from the architecture. Second, an audit found that two of the four
+baselines were broken, one by a coding error and one by a library default.
+
+All results in this chapter are for store CA\_1 on the final window O3
+(Table~\ref{tab:origins}), under the original training protocol of
+Chapter~\ref{ch:framework}. Results on the development origins are reported in
+Chapter~5.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Baselines}
+\label{sec:baselines}
+
+Four baselines span the main families of retail forecasters.
+
+\paragraph{LightGBM.} One global gradient-boosted tree
+model~\citep{ke2017lightgbm} over all 3{,}049 item series, with the 48
+engineered features of Section~\ref{sec:data} and item, department, category and
+store identifiers as categorical inputs. Hyperparameters follow the M5 winning
+solution:
+\begin{itemize}[noitemsep]
+  \item Tweedie loss with variance power 1.1;
+  \item 128 leaves and learning rate 0.05;
+  \item feature fraction 0.6 and bagging fraction 0.8;
+  \item up to 700 rounds, with early stopping on the validation window.
+\end{itemize}
+LightGBM is the reference model throughout.
+
+\paragraph{Clustered LSTM.} One two-layer LSTM~\citep{hochreiter1997long} per M5
+department (seven networks, hidden size 64), trained on raw sales with a 28-day
+context. Its training windows slide one day at a time, a detail that matters in
+Chapter~5.
+
+A late audit found that this baseline's forecasts were misaligned in time. The
+model stored only the training data as its history, so its forecast context
+ended before the validation window. Its 28 forecasts therefore covered the
+validation period, 29 to 56 days ahead, but were scored against the test
+period. The offset is a whole number of weeks, so the weekly pattern stayed in
+phase and nothing looked wrong. The corrected model forecasts from the end of
+the validation window, as every other model does. Its result is pending, and the
+June figure of 0.760 is retained below only as a record.
+
+\paragraph{N-BEATS.} The interpretable N-BEATS
+variant~\citep{oreshkin2020nbeats}, with trend and seasonality stacks, trained
+jointly on all items with a 56-day input.
+
+\paragraph{ETS with MinTrace.} Additive Holt--Winters exponential
+smoothing~\citep{hyndman2008forecasting} with weekly seasonality, fitted to every
+series, then reconciled with MinTrace using variance
+weights~\citep{wickramasuriya2019optimal}.
+
+\subsection{An audit of the baselines}
+
+The June results for two baselines were implausible. ETS with MinTrace scored a
+competitive 0.49 RMSSE at the store total but about 4.3 at the category level,
+which is hard to reconcile with coherent forecasts. N-BEATS was accurate for
+items but far off at every aggregate level. An audit, detailed in
+Chapter~\ref{ch:reproducibility}, traced both.
+
+\begin{itemize}
+  \item \textbf{ETS + MinTrace: a coding error.} Every item's forecast was
+        written under another item's identifier, because two orderings of the
+        items disagreed. The store total is unaffected by such a shuffle, which
+        is why it looked fine. A second defect meant the reconciliation step
+        received forecasts that were already coherent and so did nothing. The
+        corrected model fits its own exponential smoothing model to every
+        distinct aggregate as well.
+  \item \textbf{N-BEATS: a library default.} The forecasting library trains on
+        the mean absolute error by default. Its optimum is each series' median,
+        which is near zero for intermittent retail items, so every level was
+        under-forecast by about 28\%. The configured ``15 epochs'' had also been
+        passed as 15 optimiser steps. The corrected model uses a squared-error
+        loss with validation-based stopping (at most 3{,}000 steps).
+\end{itemize}
+
+Table~\ref{tab:baselines} gives the baselines before and after correction.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lrrrrr}
+\toprule
+Model & WRMSSE & Level 1 & Level 4 & Level 5 & Items \\
+\midrule
+LightGBM                      & \textbf{0.495} & 0.291 & 0.419 & 0.474 & 0.795 \\
+ETS + MinTrace (corrected)    & 0.576 & 0.469 & 0.506 & 0.542 & 0.787 \\
+ETS bottom-up (corrected)     & 0.589 & 0.492 & 0.524 & 0.555 & 0.787 \\
+N-BEATS (corrected), 3 seeds  & 0.791 $\pm$ 0.08 & 0.68--0.86 & --- & --- & 0.79--0.80 \\
+\midrule
+\multicolumn{6}{l}{\emph{As first reported (June 2026), superseded}} \\
+ETS + MinTrace                & 2.589 & 0.492 & 4.308 & 4.114 & 1.444 \\
+N-BEATS                       & 1.602 & 1.953 & 1.843 & 1.771 & 0.840 \\
+Clustered LSTM (misaligned)   & 0.760 & 0.730 & 0.739 & 0.767 & 0.804 \\
+\bottomrule
+\end{tabular}
+\caption{Baselines on CA\_1, final window. Level columns are RMSSE; ``Items''
+is the bottom level. LightGBM and the clustered LSTM are single runs. N-BEATS
+reports the mean and range over seeds 42, 1 and 7 (0.751, 0.740, 0.881).
+The clustered LSTM's corrected result is pending (TODO: batch C).}
+\label{tab:baselines}
+\end{table}
+
+Corrected, exponential smoothing with MinTrace becomes the second-best baseline.
+That makes it a far more demanding comparison than the broken figure suggested.
+N-BEATS improves by half but remains well behind LightGBM. Its third seed is
+noticeably worse, consistent with the library's early stopping keeping the
+final rather than the best weights.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{State space models}
+\label{sec:ssms}
+
+A linear state space model maps an input sequence $u_t$ to an output $y_t$
+through a latent state,
+\begin{equation}
+  \mathbf{h}_t = \bar{\mathbf{A}}\,\mathbf{h}_{t-1} + \bar{\mathbf{B}}\,u_t,
+  \qquad y_t = \mathbf{C}\,\mathbf{h}_t ,
+\end{equation}
+with $\bar{\mathbf{A}}, \bar{\mathbf{B}}$ the discretisation of continuous-time
+parameters under a step size $\Delta$. Two variants are used.
+
+\paragraph{S4D.} The diagonal structured state space model~\citep{gu2022s4d}
+fixes $\bar{\mathbf{A}}$, $\bar{\mathbf{B}}$, $\mathbf{C}$ and $\Delta$ across
+time. The layer is then a long convolution, computed with the fast Fourier
+transform.
+
+\paragraph{Mamba.} The selective state space model~\citep{gu2023mamba} makes
+$\Delta$, $\bar{\mathbf{B}}$ and $\mathbf{C}$ functions of the input. The model
+can then decide, step by step, what to retain and what to forget: for retail
+data, for example, to treat a promotion spike differently from ordinary
+fluctuation. Selectivity rules out the convolutional shortcut. The recurrence
+must be computed as a scan, which on this hardware is a sequential loop in pure
+PyTorch.
+
+Both models are global direct multi-step forecasters (Section~\ref{sec:harness}).
+They read a 56-day context of an item's sales, scaled by its training maximum,
+and emit all 28 forecast days at once.
+
+\subsection{First results: far behind}
+
+Table~\ref{tab:ssm-first} shows the state space models as first trained, with
+windows sampled at a stride of seven days and no calendar input. A version with
+22 engineered ``safe'' features (lags, rolling statistics, prices) was also
+tried. Calendar and SNAP features were deliberately excluded from it after an
+attempt to include them produced 62\% zero forecasts.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lrrr}
+\toprule
+Model (as first trained) & WRMSSE & Level 1 & Items \\
+\midrule
+Mamba, raw sales       & 1.282 & 1.498 & 0.831 \\
+Mamba, 22 features     & 1.159 & --- & --- \\
+S4D, raw sales         & 1.367 & 1.620 & --- \\
+S4D, 22 features       & 1.345 & --- & --- \\
+\midrule
+LightGBM (reference)   & 0.495 & 0.291 & 0.795 \\
+\bottomrule
+\end{tabular}
+\caption{State space models as first reported (single seed, final window).
+All were affected by the weekly-phase defect of Chapter~5.}
+\label{tab:ssm-first}
+\end{table}
+
+At face value these results put the state space models well behind every
+baseline except the broken ones. Their item-level accuracy was close to
+LightGBM's, however, and the gap opened at the aggregate levels. As Chapter~5
+shows, that pattern is the signature of forecasts with the right shape in the
+wrong phase.
+
+The training stride of seven meant every training window ended on the same
+weekday. The networks learned the weekday from output position, and at
+inference every forecast was rotated by two days. For the store total, the
+model put the weekly peak on Monday and Tuesday where the actual peak is on
+Saturday and Sunday.
+
+The clustered LSTM, whose windows advance one day at a time, was unaffected,
+which explains much of its apparent advantage over the state space models in
+these early results. The same mechanism is the likely explanation of the 62\%
+zero forecasts. Calendar features were fed into the context while the network
+relied on position for the phase, so the two signals conflicted. This was not
+tested directly, since the calendar-in-context variant was not rerun after the
+fix.
+
+\subsection{The corrected model}
+
+Two changes correct the defect:
+\begin{itemize}[noitemsep]
+  \item a training stride of five, which shares no factor with seven, so the
+        training windows end on every weekday;
+  \item the 15 horizon-aligned calendar covariates of Section~\ref{sec:data},
+        added through a head initialised to zero.
+\end{itemize}
+Chapter~5 separates the contributions of the two changes. Table~\ref{tab:parity}
+compares the corrected Mamba with LightGBM.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lrrrrr}
+\toprule
+Model & WRMSSE & Level 1 & Level 4 & Level 5 & Items \\
+\midrule
+Mamba, stride 5 + covariates (3 seeds) & \textbf{0.491 $\pm$ 0.004} & 0.299 & \textbf{0.406} & 0.476 & \textbf{0.785} \\
+LightGBM (48 features)                 & 0.495 & \textbf{0.291} & 0.419 & \textbf{0.474} & 0.795 \\
+\midrule
+Mamba, as first trained                & 1.282 & 1.498 & --- & --- & 0.831 \\
+\bottomrule
+\end{tabular}
+\caption{Corrected Mamba against LightGBM on the final window. Mamba values are
+the mean over seeds 42, 1 and 7 (seed WRMSSEs 0.487, 0.494, 0.493). The
+corrected model was trained for 15 epochs with the 11 distinct aggregate series
+oversampled (Chapter~\ref{ch:reconciliation}). Every seed's forecast is
+correctly phased (best shift 0, aggregate correlation 0.96--0.97).}
+\label{tab:parity}
+\end{table}
+
+The correction cuts Mamba's WRMSSE by 62\%, from 1.282 to 0.491, and the
+improvement replicates on all three seeds. Against LightGBM the result is
+\textbf{parity, not superiority}:
+\begin{itemize}[noitemsep]
+  \item the seed range, 0.487--0.494, sits just below LightGBM's 0.495;
+  \item Mamba is better at the category level and for items, and LightGBM at the
+        store total and department level;
+  \item for seed~42, the exact-metric bootstrap of Section~\ref{sec:significance}
+        gives $\Delta = -0.008$, with 95\% interval $[-0.083,\ 0.065]$ and
+        $p = 0.88$, which is no detectable difference.
+\end{itemize}
+
+The comparison is still notable for what each model is given. LightGBM uses 48
+engineered features, including the rolling demand statistics that dominate its
+own feature-importance ranking. Mamba reads only an item's sales history and
+the calendar.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Exploratory extensions not carried forward}
+
+Before the phase defect was found, a second work package sought gains by making
+reconciliation native to the Mamba backbone. Three extensions were built:
+\begin{itemize}[noitemsep]
+  \item a learned-weight MinTrace projection head;
+  \item cross-level exchange of hidden states during training (``TreeScan'');
+  \item hierarchy-conditioned selective dynamics.
+\end{itemize}
+TreeScan was reported as the best state space result at the time (WRMSSE 0.851).
+
+These results are not used in this thesis, for three reasons:
+\begin{itemize}[noitemsep]
+  \item they were all built on the phase-defective backbone, and a two-line
+        phase correction to the plain model beat every one of them;
+  \item they were produced by the single-process sweep that silently corrupted
+        another variant (Chapter~\ref{ch:reproducibility}), and have not been
+        reproduced in isolation;
+  \item their motivation, that reconciliation is the main lever, did not
+        survive Chapter~\ref{ch:reconciliation}.
+\end{itemize}
+They are recorded here as exploratory work only.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Summary}
+
+On CA\_1, a Mamba state space model that reads raw sales and fifteen calendar
+covariates reaches parity with a strong LightGBM model built on forty-eight
+engineered features ($0.491 \pm 0.004$ against $0.495$ WRMSSE). It is the most
+seed-stable result in the project. It ranks clearly ahead of corrected
+exponential smoothing with MinTrace (0.576) and N-BEATS (0.791). The clustered
+LSTM's corrected figure is pending. The state space models' poor first results came from how their
+training windows were sampled, not from the architecture. Chapter~5 studies that
+failure in its own right.

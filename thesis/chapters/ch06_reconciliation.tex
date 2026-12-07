@@ -1,0 +1,384 @@
+% Chapter 6 — Hierarchical reconciliation on CA_1
+% Sources (all in the repository):
+%   artifacts/G15_study/multiseed_leaderboard.{csv,md}   seed means
+%   artifacts/G15_study/r2_significance.md               exact-metric tests
+%   RECONCILIATION_RESULTS.md, REGENERATION_RESULTS.md, PHASE0_FINDINGS.md
+%   report/supervision_report_v3.tex (Part III), report/supervision_report_v4.tex
+%   scripts/run_reconciliation_study.py, scripts/rescore_reconciliation_r2.py
+\chapter{Hierarchical Reconciliation on a Single Store}
+\label{ch:reconciliation}
+
+This chapter answers the third research question: \emph{does hierarchical
+reconciliation, applied after training or learned during it, improve the
+accuracy of a deep sequence forecaster on the CA\_1 hierarchy?} The answer is
+no. With a correctly specified backbone, no reconciliation method improves on
+summing the bottom-level forecasts (bottom-up). One post-hoc method ties with it,
+and every other method is worse; nine of the eleven are significantly worse
+under a test of the evaluation metric itself.
+
+The chapter also explains why an earlier version of this study reached the
+opposite conclusion. In that version, trainable reconciliation appeared to cut
+WRMSSE by about 30\%. That gain was produced by the weekly-phase defect described
+in Chapter~5. The reconciliation losses partly undid a two-day rotation of the
+backbone's forecasts, so they were correcting a bug rather than reconciling a
+hierarchy. Section~\ref{sec:recon-history} documents this, because it is the
+clearest example in this thesis of a method looking effective only because the
+model underneath it was broken.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{The CA\_1 hierarchy and what it can support}
+\label{sec:recon-hierarchy}
+
+The M5 hierarchy has twelve levels~\citep{makridakis2022m5}. Restricted to a
+single store, its 3{,}049 bottom-level item series aggregate to 9{,}180 series in
+total, linked by a summing matrix $\mathbf{S} \in \{0,1\}^{9180 \times 3049}$
+such that $\mathbf{y}_t = \mathbf{S}\,\mathbf{b}_t$, where $\mathbf{b}_t$ holds
+the bottom-level sales on day $t$.
+
+With one state and one store, many of these levels are numerically identical.
+\code{Total}, \code{CA} and \code{CA\_1} are the same time series. The three
+item-level groupings coincide likewise, and so do the category and department
+groupings. Comparing series by value (an identifier-based comparison finds
+nothing, because the identifiers differ) gives Table~\ref{tab:recon-degeneracy}.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lrr}
+\toprule
+Numerically identical levels & Distinct series & Share of WRMSSE \\
+\midrule
+Levels 1 = 2 = 3    & 1       & 25\% \\
+Levels 4 = 6 = 8    & 3       & 25\% \\
+Levels 5 = 7 = 9    & 7       & 25\% \\
+Levels 10 = 11 = 12 & 3{,}049 & 25\% \\
+\bottomrule
+\end{tabular}
+\caption{The twelve declared levels of the CA\_1 hierarchy collapse to four
+distinct groups. Because WRMSSE averages over the declared levels, each group
+contributes exactly one quarter of the score. Verified against $\mathbf{S}$ with
+\code{scripts/describe\_hierarchy.py}.}
+\label{tab:recon-degeneracy}
+\end{table}
+
+Two consequences frame everything that follows. First, a quarter of every WRMSSE
+value in this thesis is the error of a single series, the store total. Second,
+the 33 aggregate series reduce to only \textbf{11 numerically distinct aggregate
+series}. Reconciliation improves a forecast only when independent aggregate-level
+forecasts carry information the bottom level lacks. A hierarchy with eleven
+distinct aggregates over three thousand items offers very little room for that
+to happen. The negative result of this chapter is therefore a finding about
+CA\_1, and Section~\ref{sec:recon-limitations} returns to what it does and does
+not imply for reconciliation in general.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Methods compared}
+\label{sec:recon-methods}
+
+\subsection{Post-hoc reconciliation}
+
+Post-hoc methods take base forecasts $\hat{\mathbf{y}}_h$ for every node of the
+hierarchy and map them to coherent forecasts
+\begin{equation}
+  \tilde{\mathbf{y}}_h = \mathbf{S}\,\mathbf{G}\,\hat{\mathbf{y}}_h ,
+\end{equation}
+where $\mathbf{G}$ maps all-level base forecasts to bottom-level forecasts.
+Bottom-up uses only the bottom rows of $\hat{\mathbf{y}}_h$. The trace-minimising
+(MinT) family~\citep{hyndman2011optimal,wickramasuriya2019optimal} uses
+\begin{equation}
+  \mathbf{G} = \left(\mathbf{S}^{\top}\mathbf{W}^{-1}\mathbf{S}\right)^{-1}
+               \mathbf{S}^{\top}\mathbf{W}^{-1},
+\end{equation}
+with the choice of $\mathbf{W}$ defining the method:
+\begin{itemize}[noitemsep]
+  \item \code{ols}: $\mathbf{W} = \mathbf{I}$, every node trusted equally;
+  \item \code{wls\_struct}: $\mathbf{W} = \operatorname{diag}(\mathbf{S}\mathbf{1})$,
+        weights proportional to the number of bottom series under each node;
+  \item \code{wls\_var}: $\mathbf{W}$ diagonal with each node's residual variance;
+  \item \code{mint\_shrink}: $\mathbf{W}$ a shrinkage estimate of the full
+        residual covariance~\citep{schafer2005shrinkage}.
+\end{itemize}
+
+The base forecasts come from the backbone of
+Section~\ref{sec:recon-protocol}, which is trained on the bottom series
+\emph{and} on the 11 distinct aggregate series, so that it produces
+in-distribution forecasts for every node. Residuals for $\mathbf{W}$ are taken
+from the 28-day validation window.
+
+\subsection{Trainable (Stage-2) reconciliation}
+
+The trainable arm fine-tunes the backbone with a loss computed on the aggregated
+forecast $\mathbf{S}\hat{\mathbf{b}}$, back-propagating through the summing
+matrix so that the network is pushed towards forecasts that are accurate at every
+level. In the spirit of end-to-end hierarchical learning~\citep{rangapuram2021end,han2021simultaneously},
+seven losses were implemented:
+
+\begin{itemize}[noitemsep]
+  \item \code{diff\_mint\_log}: mean squared error of $\log(1+y)$ over all nodes;
+  \item \code{wrmsse}: a differentiable WRMSSE surrogate, each node's squared
+        error scaled by its naive-forecast variance $d_i^2$;
+  \item \code{levelwise}: per-level mean squared error divided by the level's variance;
+  \item \code{levelwise\_wls}: squared error weighted by $1/d_i^2$, clipped at $10^4$;
+  \item \code{projection\_ols}: the forecast is pulled towards its OLS projection
+        $\mathbf{S}(\mathbf{S}^{\top}\mathbf{S})^{-1}\mathbf{S}^{\top}\hat{\mathbf{y}}$;
+  \item \code{erm}: a free $3049 \times 9180$ reconciliation matrix learned jointly,
+        initialised at the OLS solution;
+  \item \code{sharq\_inspired}: per-level mean absolute error divided by the level's variance.
+\end{itemize}
+
+Two of these are the same function on this data. \code{levelwise\_wls} differs
+from \code{wrmsse} only by its clip at $10^4$, and none of the 9{,}180 series
+reaches it (the largest $1/d_i^2$ is 17.02), so the two produce the same forecasts
+to within floating-point rounding. They are reported as one method below.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Experimental protocol}
+\label{sec:recon-protocol}
+
+\paragraph{Backbone.} All methods start from the corrected Mamba
+backbone~\citep{gu2023mamba} of Chapter~5:
+\begin{itemize}[noitemsep]
+  \item stride~5 and 15 horizon-aligned calendar covariates;
+  \item trained for 15 epochs on raw sales;
+  \item the 11 distinct aggregates oversampled 25-fold, so that they make up 8.3\% of the training series.
+\end{itemize}
+Without reconciliation, it scores $0.4914 \pm 0.0041$ WRMSSE over three seeds. This is
+statistically indistinguishable from LightGBM (0.4946).
+
+\paragraph{Evaluation.} Forecasts cover the final 28-day window, d\_1914--1941.
+WRMSSE uses scales and dollar weights from the bottom-level history before the
+validation window. Each method is run with seeds 42, 1 and 7.
+
+\paragraph{Significance.} Earlier versions of this study used a
+Diebold--Mariano test~\citep{diebold1995comparing} on bottom-level squared errors
+alone. That test is unsuitable here. In the regenerated ablation of
+Section~\ref{sec:recon-history}, bottom-level RMSSE spans only 0.787--0.844
+across twelve variants, while Level~1 RMSSE spans 0.520--2.204. Almost all the
+difference between methods therefore sits at levels the test never sees, and
+it could, and did, call a method significantly better while it was far worse on
+WRMSSE.
+
+This chapter instead tests the metric directly. WRMSSE is a fixed weighted sum
+of per-series RMSSEs, so the difference
+$\Delta = \text{WRMSSE}(\text{method}) - \text{WRMSSE}(\text{bottom-up})$ can be
+recomputed exactly under resampling of the test days. A circular block
+bootstrap~\citep{kunsch1989jackknife} with seven-day blocks, which preserve the
+weekly dependence, and 2{,}000 resamples gives a confidence interval for
+$\Delta$. All three seeds share one test window, so the seed-averaged $\Delta$ is
+bootstrapped jointly. $p$-values are Holm-adjusted~\citep{holm1979simple} over the
+eleven methods. With 2{,}000 resamples the smallest attainable unadjusted
+$p$-value is $0.001$, which Holm's adjustment raises to $0.011$.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Results}
+\label{sec:recon-results}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{llrrcrl}
+\toprule
+Arm & Method & WRMSSE & $\Delta$ vs BU & 95\% CI of $\Delta$ & $p_{\text{Holm}}$ & Verdict \\
+\midrule
+post-hoc  & \code{wls\_var}                  & 0.4876 & $-0.004$ & $[-0.018,\ 0.011]$ & 0.573 & tie \\
+post-hoc  & \textbf{bottom-up (BU)}          & \textbf{0.4914} & --- & --- & --- & reference \\
+post-hoc  & \code{mint\_shrink}              & 0.5398 & $+0.048$ & $[0.007,\ 0.081]$  & 0.054 & n.s.\ (2/3 seeds worse) \\
+post-hoc  & \code{wls\_struct}               & 0.6318 & $+0.140$ & $[0.077,\ 0.190]$  & 0.011 & worse \\
+post-hoc  & \code{ols}                       & 0.7412 & $+0.250$ & $[0.184,\ 0.305]$  & 0.011 & worse \\
+trainable & \code{wrmsse} / \code{levelwise\_wls} & 0.8650 & $+0.374$ & $[0.063,\ 0.682]$ & 0.011 & worse \\
+trainable & \code{levelwise}                 & 0.8859 & $+0.395$ & $[0.087,\ 0.703]$  & 0.011 & worse \\
+trainable & \code{projection\_ols}           & 0.8920 & $+0.401$ & $[0.094,\ 0.705]$  & 0.011 & worse \\
+trainable & \code{sharq\_inspired}           & 1.2759 & $+0.785$ & $[0.514,\ 1.063]$  & 0.011 & worse \\
+trainable & \code{diff\_mint\_log}           & 1.6023 & $+1.111$ & $[0.870,\ 1.361]$  & 0.011 & worse \\
+trainable & \code{erm}                       & 1.8040 & $+1.313$ & $[1.089,\ 1.548]$  & 0.011 & worse \\
+\bottomrule
+\end{tabular}
+\caption{Reconciliation on CA\_1: seed-mean WRMSSE over seeds $\{42, 1, 7\}$ on
+the final window. $\Delta$ and its interval come from the joint circular block
+bootstrap of the seed-averaged difference. ``Worse'' methods are also
+significantly worse on each of the three seeds individually.
+Source: \code{artifacts/G15\_study/r2\_significance.md}.}
+\label{tab:recon-results}
+\end{table}
+
+Table~\ref{tab:recon-results} gives three findings.
+
+\paragraph{No method improves on bottom-up.} The best method, \code{wls\_var},
+is $0.004$ lower in WRMSSE, but its interval straddles zero, the sign of the
+difference flips across seeds, and the adjusted $p$ is $0.57$. It is a tie.
+\code{mint\_shrink} is worse on every seed and significantly worse on two of
+them, though not after correction for eleven comparisons.
+
+\paragraph{Post-hoc methods rank by how much they trust the aggregates.}
+\code{ols} weights every node equally and is the worst post-hoc method;
+\code{wls\_struct} weights by node size and is next. \code{wls\_var}
+down-weights nodes with noisy residuals and ties with bottom-up. The ordering is
+what one would expect if the aggregate base forecasts are simply worse than the
+sum of the bottom forecasts. Each method's loss grows with the weight it gives
+those aggregates.
+
+\paragraph{Every trainable method is significantly worse.} The best of them,
+\code{wrmsse}, is $0.37$ above bottom-up, a 76\% increase in WRMSSE. The free-form
+\code{erm} matrix, the most flexible of the seven, is the worst at $1.80$.
+
+The old bottom-level test had reached the opposite verdict on three of these
+methods. It called \code{wrmsse}, \code{levelwise\_wls} and \code{levelwise}
+significantly \emph{better} than bottom-up on two of three seeds, and
+\code{projection\_ols} not significantly different. Under the test of the metric
+itself, all four are significantly worse on every seed. The disagreement arises
+because bottom-up and trainable Stage-2 are nearly tied at the bottom level
+(RMSSE 0.7538 against 0.7516 on seed~1), while the whole gap sits at the
+aggregate levels.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Why reconciliation cannot help on this hierarchy}
+\label{sec:recon-why}
+
+\paragraph{Post-hoc.} The aggregate base forecasts carry no information that
+the bottom level lacks. The backbone is trained overwhelmingly on bottom series:
+even with 25-fold oversampling, aggregates are 8.3\% of its training series. Its
+direct forecast of the store total is therefore worse than the sum of its
+3{,}049 item forecasts. Any method that blends the direct aggregate forecasts into
+the bottom level imports that error. With only 11 distinct aggregates, there is
+also little structure for MinT to exploit even in principle.
+
+\paragraph{Trainable.} Stage-2 ends at roughly the same WRMSSE whatever the
+quality of its starting point. Table~\ref{tab:recon-attractor} compares Stage-2
+applied to the original, phase-defective backbone (WRMSSE 1.282) and to the
+corrected one (0.490). A starting point 2.6 times better buys only 2--3\% at
+the end. Stage-2 is not refining the backbone's forecast. It overwrites it, fitting
+the single 28-day window (training tail to validation period) used for
+fine-tuning. The more freedom the method has, the more it overwrites:
+\code{erm}, with a $3049 \times 9180$ free matrix, does the most damage.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lrrr}
+\toprule
+Stage-1 backbone & \code{projection\_ols} & \code{levelwise} & \code{wrmsse} \\
+\midrule
+Phase-defective (1.282) & 0.901 & 0.904 & 0.904 \\
+Corrected (0.490)       & 0.872 & 0.874 & 0.887 \\
+\bottomrule
+\end{tabular}
+\caption{Stage-2 WRMSSE (seed~42) from two backbones of very different quality.
+The end point barely depends on the starting point.}
+\label{tab:recon-attractor}
+\end{table}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{How an earlier version reached the opposite conclusion}
+\label{sec:recon-history}
+
+The first version of this study (June 2026) concluded that metric-aligned
+trainable reconciliation was the single largest lever available to the SSM. On
+seed~42, \code{projection\_ols} reduced WRMSSE from 1.282 to 0.901, a 30\%
+improvement, significant at $p < 0.001$ under the bottom-level test.
+
+That conclusion was wrong for two independent reasons.
+
+\paragraph{The backbone was phase-defective.} The backbone those losses were
+fine-tuned from emitted every forecast two days out of phase with the weekly
+cycle (Chapter~5). A phase fingerprint (the circular shift of the store-total
+forecast that best correlates with the actuals) shows what the Stage-2 losses
+were really doing:
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lrrr}
+\toprule
+Variant & Correlation at shift 0 & Best shift & Correlation at best shift \\
+\midrule
+\code{mamba\_global} (no reconciliation) & $-0.13$ & $-2$ & 0.93 \\
+\code{projection\_ols}                    & $0.58$  & $+6$ & 0.83 \\
+learned MinT head                         & $0.58$  & $+6$ & 0.83 \\
+learned MinT + TreeScan                   & $0.70$  & $+6$ & 0.78 \\
+\bottomrule
+\end{tabular}
+\caption{Phase fingerprints of the June variants against the CA\_1 store total
+(source: \code{PHASE0\_FINDINGS.md}). A correctly phased forecast has best shift
+0.}
+\label{tab:recon-fingerprint}
+\end{table}
+
+The reconciliation variants raised the correlation at shift zero from $-0.13$ to
+about $0.6$. They did this by partly undoing the rotation and by damping the
+amplitude of the weekly pattern (forecast standard deviation 548 against an
+actual 911). Their ranking followed how much of the rotation each undid. A
+two-line phase correction applied to the plain backbone, with no reconciliation
+at all, reached 0.510 and beat every one of them.
+
+\paragraph{The published table did not come from one code state.} The June
+ablation table reported \code{wrmsse} and \code{levelwise\_wls}, the same
+function on this data, as 28\% apart (0.904 against 1.164). The forecast files
+behind those rows had been written four days before the ablation code was first
+committed, and the ablation script skipped any variant whose forecasts already
+existed. So the rows were never regenerated, and the table mixed outputs from
+several code states.
+
+Regenerating the ablation from one commit, with one process per variant, fixed
+both symptoms:
+\begin{itemize}[noitemsep]
+  \item the two aliased losses agree to every reported digit, on every seed;
+  \item the four variants the June table had flagged as ``seed-unstable'' are stable, with relative standard deviation falling for every variant.
+\end{itemize}
+The harness, not the methods, had produced the instability. Chapter~7 describes
+these failures and the safeguards added against them.
+
+\paragraph{What the regenerated ablation still shows.} Rerun correctly on the
+\emph{phase-defective} backbone, the trainable losses still improve it
+substantially. \code{wrmsse} reaches $0.636 \pm 0.010$ from a raw-sales
+backbone at $1.321 \pm 0.010$, and the feature-input variants behave the same
+way ($0.628 \pm 0.019$ from $1.144 \pm 0.032$). On the \emph{corrected} backbone the same losses
+make things worse. This pattern is what the compensation account predicts, and
+it carries a general lesson: a reconciliation method's benefit can only be
+judged against a correctly specified base model. An improvement over a defective
+one may be measuring the defect.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Limitations}
+\label{sec:recon-limitations}
+
+\begin{itemize}
+  \item \textbf{One store, eleven distinct aggregates.} The study cannot
+        separate ``reconciliation does not help deep forecasters'' from
+        ``reconciliation cannot help on a hierarchy with eleven distinct
+        aggregates''. The second is the more likely explanation, and the result
+        is reported as a finding on CA\_1 only. A hierarchy with many distinct
+        aggregates, such as the Australian domestic tourism data, would be needed
+        to test the general claim.
+  \item \textbf{One evaluation window.} The study was run on the final window
+        only. Unlike the stride study of Chapter~5, it was not repeated on the
+        development windows.
+  \item \textbf{In-sample residuals for $\mathbf{W}$.} The backbone was trained
+        on the training and validation periods together (the protocol in force
+        when this study was run), so the validation-window residuals used for
+        \code{wls\_var} and \code{mint\_shrink} are partly in-sample and likely
+        understate the true error variance.
+  \item \textbf{Stage-2 design.} Stage-2 fine-tunes on a single 28-day window.
+        A design that fine-tuned on many windows, or that froze the backbone and
+        learned only the reconciliation, might behave differently. The result
+        concerns the Stage-2 procedure tested here, not end-to-end hierarchical
+        learning in general.
+  \item \textbf{Three seeds.} Seed-level conclusions rest on three seeds. The
+        joint bootstrap makes each seed's evidence count, but cross-seed sign
+        tests cannot reach significance with $n = 3$.
+\end{itemize}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Summary}
+
+On CA\_1, with a correctly specified Mamba backbone, bottom-up summation of
+bottom-level forecasts is as accurate as any reconciliation method tested.
+Variance-weighted MinT ties with it; every other post-hoc method and all seven
+trainable Stage-2 losses are worse, nine of the eleven significantly so under an
+exact test of WRMSSE. The apparent 30\% gain reported for trainable
+reconciliation in an earlier version came from the losses partly compensating
+for a phase defect in the backbone, and from a results table assembled across
+several code states. Both have been corrected.
+
+The finding should be read as a property of this hierarchy. With eleven distinct
+aggregate series there is very little for reconciliation to work with, and
+testing the general question needs a richer hierarchy.

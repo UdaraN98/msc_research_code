@@ -41,8 +41,20 @@ class ClusteredLSTMModel(BaseModel):
         self.models: dict = {}
         self.max_sales: dict = {}   # {dept: {id: max_sales}} for inverse scaling
         self.history: pd.DataFrame = None   # stored to support predict()
-        self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+        self.device = self.select_device(lstm_cfg.get('device', 'auto'))
         logger.info(f"ClusteredLSTM using device: {self.device}")
+
+    @staticmethod
+    def select_device(name: str = 'auto') -> torch.device:
+        """models.clustered_lstm.device: 'auto' (default) = cuda if available,
+        else cpu -- the historical behaviour (never MPS).  'cpu' / 'cuda' force
+        a device; batch C (scripts/run_baselines_batch.sh) forces 'cpu'."""
+        name = str(name or 'auto').lower()
+        if name == 'auto':
+            return torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+        if name not in ('cpu', 'cuda'):
+            raise ValueError(f"models.clustered_lstm.device must be auto|cpu|cuda, got {name!r}")
+        return torch.device(name)
 
     # ------------------------------------------------------------------
     @staticmethod
@@ -114,15 +126,30 @@ class ClusteredLSTMModel(BaseModel):
             logger.info(f"  Dept {dept}: trained on {X.shape[0]} sequences.")
 
     # ------------------------------------------------------------------
-    def predict(self, test_df: pd.DataFrame) -> pd.DataFrame:
+    def predict(self, test_df: pd.DataFrame, context_df: pd.DataFrame = None) -> pd.DataFrame:
         """
         Generate one 28-day forecast per (id, dept) using the last SEQ_LEN days of history.
         test_df must have columns: 'id', 'dept_id', 'date'
+
+        context_df (optional; columns 'id', 'date', 'sales'): the history whose
+        last SEQ_LEN days feed the network.  Default: the training frame passed
+        to fit() -- the historical behaviour, under which the context ends
+        where train ends, so with a val window between train and test the
+        28 forecast steps are really val days written under test dates.  Pass
+        train + val (scripts/rerun_baseline.py does) for a context that ends
+        the day before the first test date, like every other model.
         """
         logger.info("Generating Clustered LSTM predictions...")
 
         if self.history is None:
             raise RuntimeError("Call fit() before predict().")
+        hist = self.history
+        if context_df is not None:
+            hist = context_df[['id', 'date', 'sales']].copy()
+            hist['date'] = pd.to_datetime(hist['date'])
+        # id -> sales sorted by date (one groupby instead of a scan per series)
+        by_id = {uid: g.sort_values('date')['sales'].values.astype(np.float32)
+                 for uid, g in hist.groupby('id', sort=False)}
 
         # Determine the unique (id, dept) pairs needed for the test period
         needed = test_df[['id', 'dept_id']].drop_duplicates()
@@ -141,11 +168,7 @@ class ClusteredLSTMModel(BaseModel):
                 scale = self.max_sales.get(dept, {}).get(uid, 1.0)
 
                 # Get the last SEQ_LEN sales values for this series
-                series_hist = (
-                    self.history[self.history['id'] == uid]
-                    .sort_values('date')['sales']
-                    .values.astype(np.float32)
-                )
+                series_hist = by_id.get(uid, np.zeros(0, dtype=np.float32))
 
                 if len(series_hist) < SEQ_LEN:
                     # Pad with zeros on the left

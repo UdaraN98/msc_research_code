@@ -11,6 +11,7 @@ Architecture per block:
 
 The full network:
   Linear(1 → d_model) → [n_layers × S4DBlock] → LayerNorm → last-step → Linear(→ horizon)
+  [+ optional zero-init known-future covariate head, as in MambaNet]
 
 References
 ----------
@@ -145,7 +146,8 @@ class S4DNet(nn.Module):
     Output : (B, horizon)
     """
 
-    def __init__(self, d_model: int, d_state: int, n_layers: int, horizon: int):
+    def __init__(self, d_model: int, d_state: int, n_layers: int, horizon: int,
+                 future_cov_dim: int = 0):
         super().__init__()
         self.input_proj = nn.Linear(1, d_model)
         self.blocks     = nn.ModuleList(
@@ -154,13 +156,35 @@ class S4DNet(nn.Module):
         self.norm = nn.LayerNorm(d_model)
         self.head = nn.Linear(d_model, horizon)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # Known-future covariates: same additive per-horizon-step head as
+        # MambaNet (see mamba_global.py).  Built LAST and only when enabled, so
+        # with future_cov_dim=0 the parameter set and RNG consumption — hence
+        # every initial weight and output — are exactly the original S4DNet's;
+        # with it enabled the zero-init head leaves outputs unchanged at init.
+        self.future_cov_dim = future_cov_dim
+        if future_cov_dim > 0:
+            self.future_head = nn.Linear(d_model + future_cov_dim, 1)
+            nn.init.zeros_(self.future_head.weight)
+            nn.init.zeros_(self.future_head.bias)
+        else:
+            self.future_head = None
+
+    def forward(self, x: torch.Tensor,
+                future_cov: torch.Tensor | None = None) -> torch.Tensor:
+        """x: (B, L, 1); future_cov: (B, horizon, future_cov_dim) or None."""
         x = self.input_proj(x)       # (B, L, d)
         for block in self.blocks:
             x = block(x)
         x = self.norm(x)
         x = x[:, -1, :]              # last timestep representation
-        return self.head(x)          # (B, horizon)
+        z = self.head(x)             # (B, horizon)
+        if self.future_head is not None and future_cov is not None:
+            H = z.shape[1]
+            ctx = x.unsqueeze(1).expand(-1, H, -1)           # (B, H, d_model)
+            z = z + self.future_head(
+                torch.cat([ctx, future_cov], dim=-1)
+            ).squeeze(-1)                                     # (B, H)
+        return z
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -191,4 +215,8 @@ class S4GlobalModel(SSMGlobalBase):
             f"S4D-Real: d_model={self.d_model}, d_state={self.d_state}, "
             f"n_layers={self.n_layers}"
         )
-        return S4DNet(self.d_model, self.d_state, self.n_layers, self.horizon)
+        fc_dim = self.future_cov_dim if self.future_cov_enabled else 0
+        if fc_dim:
+            logger.info(f"  Future covariates: enabled, dim={fc_dim}")
+        return S4DNet(self.d_model, self.d_state, self.n_layers, self.horizon,
+                      future_cov_dim=fc_dim)
