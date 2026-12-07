@@ -70,6 +70,30 @@ def test_matches_predict_daily_no_covariates():
                                ref['point_forecast'].to_numpy(), rtol=1e-5, atol=1e-5)
 
 
+def test_step_comes_from_the_data_when_covariates_are_off():
+    """elec_stride_*_nocov configs leave the builder at the M5 daily default;
+    the hourly grid, not the builder, must set the target spacing."""
+    torch.manual_seed(0)
+    f = _hourly_frame(n_series=2, days=12)
+    tr, va, te = _split(f)
+    m = FAMILIES['mlp_global'](_cfg('mlp_global', builder=None, cov=False))
+    m.fit(tr, val_df=va)
+    ref = m.predict(te[['id', 'date']]).sort_values(['series_id', 'date'])
+    issues = pd.date_range(te['date'].min() - 3 * HOUR, periods=4, freq='h')
+    out = m.predict_at(f, issues)
+    g = out[out['issue_time'] == issues[1]]
+    assert list(g['date'].iloc[:H]) == list(pd.date_range(issues[1], periods=H, freq='h'))
+    last = out[out['issue_time'] == issues[3]].sort_values(['series_id', 'date'])
+    np.testing.assert_allclose(last['point_forecast'].to_numpy(),
+                               ref['point_forecast'].to_numpy(), rtol=1e-5, atol=1e-5)
+
+
+def test_step_must_match_the_covariate_builder():
+    m, f, tr, va, te = _fit('mlp_global')            # hourly builder
+    with pytest.raises(ValueError, match='covariate step'):
+        m.predict_at(f, [te['date'].min()], step=pd.Timedelta(days=1))
+
+
 def test_future_rows_never_change_a_forecast():
     m, f, tr, va, te = _fit('lstm_global')
     issues = pd.date_range(te['date'].min(), periods=6, freq='h')

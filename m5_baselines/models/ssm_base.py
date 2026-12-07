@@ -851,15 +851,17 @@ class SSMGlobalBase(BaseModel):
     # ── predict from arbitrary issue times (rolling origin) ──────────────────
     def predict_at(self, history_df: pd.DataFrame, issue_times,
                    future_df: pd.DataFrame | None = None,
-                   batch_size: int = 2048) -> pd.DataFrame:
+                   batch_size: int = 2048, step=None) -> pd.DataFrame:
         """Direct H-step forecasts issued at each of `issue_times`.
 
         For every series in history_df and every issue time tau:
           context = the last SEQ_LEN rows of that series with date < tau
                     (zero-padded on the left if shorter, as in predict()),
                     divided by the per-series scale stored by fit();
-          targets = tau + j*step, j = 0..horizon-1 (step = the covariate
-                    builder's step: a day for m5_daily, an hour for hourly).
+          targets = tau + j*step, j = 0..horizon-1.  `step` defaults to the
+                    data's own grid spacing (smallest gap in the first
+                    series); with covariates on it must equal the builder's
+                    step (a day for m5_daily, an hour for hourly).
         Rows at or after tau are never read, so history_df may hold actuals
         past the issue times (e.g. the whole test window): a forecast sees
         only what is known at its issue time.  The context must end exactly
@@ -887,7 +889,21 @@ class SSMGlobalBase(BaseModel):
         if self.phase_aligned_predict:
             raise NotImplementedError('predict_at does not combine with inference.phase_aligned')
 
-        step = pd.Timedelta(self.future_cov_cls.step)
+        h = history_df[['id', 'date', 'sales']].copy()
+        h['date'] = pd.to_datetime(h['date'])
+        h = h.sort_values(['id', 'date'])
+        # Grid step: the data's own spacing (with covariates off the builder
+        # is the M5 default whatever the data, so its step says nothing).
+        if step is None:
+            d0 = h.loc[h['id'] == h['id'].iloc[0], 'date']
+            diffs = d0.diff().dropna()
+            if diffs.empty:
+                raise ValueError('cannot infer the time step from one row; pass step=')
+            step = diffs.min()
+        step = pd.Timedelta(step)
+        if self.future_cov_enabled and step != pd.Timedelta(self.future_cov_cls.step):
+            raise ValueError(f'data step {step} != {self.future_cov_builder} covariate step '
+                             f'{self.future_cov_cls.step}')
         issue = pd.DatetimeIndex(pd.to_datetime(list(issue_times))).sort_values()
         if issue.empty or issue.has_duplicates:
             raise ValueError('issue_times must be non-empty and distinct')
@@ -910,9 +926,6 @@ class SSMGlobalBase(BaseModel):
                     pd.DataFrame({'date': np.unique(targets.reshape(-1))}))
             fut = cov.rows_for(targets.reshape(-1)).reshape(n_i, H, -1).astype(np.float32)
 
-        h = history_df[['id', 'date', 'sales']].copy()
-        h['date'] = pd.to_datetime(h['date'])
-        h = h.sort_values(['id', 'date'])
         prev = (issue - step).values.astype('datetime64[ns]')
         xs, uids, scales = [], [], []
         for uid, g in h.groupby('id', sort=True):
