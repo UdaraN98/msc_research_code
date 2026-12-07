@@ -124,6 +124,17 @@ class SSMGlobalBase(BaseModel):
         # predict() still uses train+val as context.
         self.holdout_val = bool(train_cfg.get('holdout_val', False))
 
+        # ── Count-matched window subsampling (default off) ────────────────────
+        # A coarser stride changes BOTH the weekday phases sampled (g =
+        # gcd(stride, 7)) and the number of training windows.  max_windows
+        # caps the built windows by uniform subsampling so cells can be
+        # matched on window count and the two effects separated.  None = off,
+        # and then nothing below draws any random numbers.
+        mw = train_cfg.get('max_windows', None)
+        self.max_windows = int(mw) if mw is not None else None
+        self.n_windows_total_: int | None = None  # windows built, before the cap
+        self.n_windows_: int | None = None        # windows actually trained on
+
         # ── Early stopping on val loss (default off) ──────────────────────────
         # Stage-1 only (ignored when _train_loop runs extra fine-tuning epochs).
         # Restores the best-val weights at the end.  Only meaningful together
@@ -138,6 +149,10 @@ class SSMGlobalBase(BaseModel):
         fc_cfg = config.get('future_covariates', {})
         self.future_cov_enabled = bool(fc_cfg.get('enabled', False))
         self.future_cov_ = None      # FutureCovariates, built in fit()
+        # Width of one covariate row.  Networks size their covariate head from
+        # this attribute, not the module constant, so a builder with a
+        # different layout (e.g. hourly calendars) can set it and plug in.
+        self.future_cov_dim = FUTURE_COV_DIM
 
         # ── Phase-aligned inference (default off: preserves prior behaviour) ──
         # Training windows are generated at a fixed STRIDE, so every window's
@@ -282,6 +297,9 @@ class SSMGlobalBase(BaseModel):
         if not all_x:
             raise RuntimeError("No training windows — check data columns / split.")
 
+        all_x, all_y, all_idx, all_fc = self._subsample_windows(
+            all_x, all_y, all_idx, all_fc)
+
         X_arr = np.array(all_x, dtype=np.float32)
         if self.input_mode == 'raw':
             X = torch.tensor(X_arr).unsqueeze(-1)  # (N, L, 1)
@@ -297,6 +315,34 @@ class SSMGlobalBase(BaseModel):
         sidx_t = (torch.tensor(all_idx, dtype=torch.long)
                   if self.conditioning_enabled else None)
         return X, Y, sidx_t, FC
+
+    def _subsample_windows(self, all_x: list, all_y: list, all_idx: list, all_fc: list):
+        """Apply train.max_windows: keep a uniform random subset of windows.
+
+        The same index set is applied to x, y and the (optional) series_idx
+        and future-covariate lists, so they stay aligned.  The draw uses a
+        numpy Generator seeded from torch.initial_seed(), i.e. from the run
+        seed, so it is deterministic per seed and touches no global RNG
+        stream.  Kept indices are sorted, preserving the original order.
+        """
+        n = len(all_x)
+        self.n_windows_total_ = n
+        cap = self.max_windows
+        if cap is None or n <= cap:
+            if cap is not None:
+                logger.warning(f'  max_windows={cap:,} >= {n:,} built windows; '
+                               'nothing subsampled')
+            self.n_windows_ = n
+            return all_x, all_y, all_idx, all_fc
+        if cap <= 0:
+            raise ValueError(f'train.max_windows must be positive, got {cap}')
+        rng = np.random.default_rng(torch.initial_seed())
+        keep = np.sort(rng.choice(n, size=cap, replace=False))
+        pick = lambda seq: [seq[i] for i in keep] if seq else seq
+        self.n_windows_ = cap
+        logger.info(f'  max_windows: subsampled {n:,} -> {cap:,} windows '
+                    f'({100 * cap / n:.1f}%)')
+        return pick(all_x), pick(all_y), pick(all_idx), pick(all_fc)
 
     def _build_val_tensors(self, combined: pd.DataFrame, val_df: pd.DataFrame):
         """One held-out window per series: context = train tail, target = val period.
@@ -428,7 +474,13 @@ class SSMGlobalBase(BaseModel):
 
         if self.future_cov_enabled:
             self.future_cov_ = FutureCovariates(combined)
-            logger.info(f'Future covariates: {FUTURE_COV_DIM} dims over '
+            width = self.future_cov_.M.shape[1]
+            if width != self.future_cov_dim:
+                raise ValueError(
+                    f'covariate builder produces {width}-dim rows but '
+                    f'future_cov_dim={self.future_cov_dim}; set the attribute '
+                    'to match the builder')
+            logger.info(f'Future covariates: {width} dims over '
                         f'{len(self.future_cov_)} dates')
 
         # Rows the network may be trained on.  Default: train+val (historical

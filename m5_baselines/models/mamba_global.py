@@ -38,7 +38,6 @@ import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
 
 from .ssm_base import SSMGlobalBase
-from .future_covariates import FUTURE_COV_DIM
 from ..mps_selective_scan import selective_scan, selective_scan_chunked
 
 logger = logging.getLogger(__name__)
@@ -598,8 +597,10 @@ class MambaGlobalModel(SSMGlobalBase):
 
         fcov_kwargs: dict = {}
         if self.future_cov_enabled:
-            fcov_kwargs = dict(future_cov_dim=FUTURE_COV_DIM)
-            logger.info(f"  Future covariates: enabled, dim={FUTURE_COV_DIM}")
+            # From the instance (default FUTURE_COV_DIM, set in SSMGlobalBase)
+            # so a covariate builder with a different width can plug in.
+            fcov_kwargs = dict(future_cov_dim=self.future_cov_dim)
+            logger.info(f"  Future covariates: enabled, dim={self.future_cov_dim}")
 
         return MambaNet(
             self.d_model, self.d_state, self.d_conv,
