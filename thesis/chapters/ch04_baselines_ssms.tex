@@ -51,6 +51,15 @@ department (seven networks, hidden size 64), trained on raw sales with a 28-day
 context. Its training windows slide one day at a time, a detail that matters in
 Chapter~5.
 
+A late audit found that this baseline's forecasts were misaligned in time. The
+model stored only the training data as its history, so its forecast context
+ended before the validation window. Its 28 forecasts therefore covered the
+validation period, 29 to 56 days ahead, but were scored against the test
+period. The offset is a whole number of weeks, so the weekly pattern stayed in
+phase and nothing looked wrong. The corrected model forecasts from the end of
+the validation window, as every other model does. Its result is pending, and the
+June figure of 0.760 is retained below only as a record.
+
 \paragraph{N-BEATS.} The interpretable N-BEATS
 variant~\citep{oreshkin2020nbeats}, with trend and seasonality stacks, trained
 jointly on all items with a 56-day input.
@@ -96,17 +105,18 @@ Model & WRMSSE & Level 1 & Level 4 & Level 5 & Items \\
 LightGBM                      & \textbf{0.495} & 0.291 & 0.419 & 0.474 & 0.795 \\
 ETS + MinTrace (corrected)    & 0.576 & 0.469 & 0.506 & 0.542 & 0.787 \\
 ETS bottom-up (corrected)     & 0.589 & 0.492 & 0.524 & 0.555 & 0.787 \\
-Clustered LSTM                & 0.760 & 0.730 & 0.739 & 0.767 & 0.804 \\
 N-BEATS (corrected), 3 seeds  & 0.791 $\pm$ 0.08 & 0.68--0.86 & --- & --- & 0.79--0.80 \\
 \midrule
 \multicolumn{6}{l}{\emph{As first reported (June 2026), superseded}} \\
 ETS + MinTrace                & 2.589 & 0.492 & 4.308 & 4.114 & 1.444 \\
 N-BEATS                       & 1.602 & 1.953 & 1.843 & 1.771 & 0.840 \\
+Clustered LSTM (misaligned)   & 0.760 & 0.730 & 0.739 & 0.767 & 0.804 \\
 \bottomrule
 \end{tabular}
 \caption{Baselines on CA\_1, final window. Level columns are RMSSE; ``Items''
 is the bottom level. LightGBM and the clustered LSTM are single runs. N-BEATS
-reports the mean and range over seeds 42, 1 and 7 (0.751, 0.740, 0.881).}
+reports the mean and range over seeds 42, 1 and 7 (0.751, 0.740, 0.881).
+The clustered LSTM's corrected result is pending (TODO: batch C).}
 \label{tab:baselines}
 \end{table}
 
@@ -275,7 +285,7 @@ On CA\_1, a Mamba state space model that reads raw sales and fifteen calendar
 covariates reaches parity with a strong LightGBM model built on forty-eight
 engineered features ($0.491 \pm 0.004$ against $0.495$ WRMSSE). It is the most
 seed-stable result in the project. It ranks clearly ahead of corrected
-exponential smoothing with MinTrace (0.576), the clustered LSTM (0.760) and
-N-BEATS (0.791). The state space models' poor first results came from how their
+exponential smoothing with MinTrace (0.576) and N-BEATS (0.791). The clustered
+LSTM's corrected figure is pending. The state space models' poor first results came from how their
 training windows were sampled, not from the architecture. Chapter~5 studies that
 failure in its own right.

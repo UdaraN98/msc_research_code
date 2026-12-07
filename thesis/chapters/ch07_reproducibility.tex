@@ -112,6 +112,15 @@ by any reordering of items, so the top-level error looked normal (RMSSE 0.49)
 while category-level errors were around 4.3. Corrected, the baseline's WRMSSE
 falls from 2.589 to 0.576.
 
+\paragraph{Forecasts for the wrong four weeks.} The clustered LSTM stored only
+the training data as history, so its forecasts started where training ended,
+not where validation ended. Its 28 forecasts covered the validation window but
+were scored as forecasts of the test window. The offset, 28 days, is a whole
+number of weeks, so the weekly pattern stayed aligned and the error passed
+unnoticed for six months. It was found while building the rolling-origin
+baseline batch. A model's forecast dates and the dates its context actually
+ends are now checked independently.
+
 \paragraph{A library default.} N-BEATS forecasts at every level were about 28\%
 too low. The forecasting library's default training loss is the mean absolute
 error, whose optimum is each series' median, and for M5's many intermittent
@@ -183,6 +192,7 @@ Covariate clamping & Covariate lookups raise outside their range; the table is e
 Stale code in a running process & Batches run from a frozen checkout of one commit \\
 Wrong forecast identifiers & Forecasts written in the column order of $\mathbf{S}$; a test on a deliberately shuffled toy hierarchy \\
 Library default loss & Loss and training length set explicitly in configuration and logged \\
+Forecasts for the wrong window & Every model forecasts from the end of the validation window; context end and forecast dates checked \\
 Test blind to the metric & Bootstrap of the exact WRMSSE difference \\
 Validation not held out & Training windows and scaling stop before validation; validation sees the same inputs as training \\
 Early-stopping confound & Fixed training budget for comparisons between cells \\
@@ -193,7 +203,7 @@ Dirty-tree manifests & Batch outputs git-ignored; the runner refuses to start fr
 \end{tabularx}
 \caption{Failures found during this project and the safeguards adopted. Each
 safeguard is covered by an automated test where possible; the test suite grew
-from 69 to over 400 tests during the project.}
+from 69 to over 470 tests during the project.}
 \label{tab:safeguards}
 \end{table}
 
@@ -225,6 +235,6 @@ would fail differently.
 \paragraph{Corrections change conclusions, not only numbers.} The corrections
 in this chapter changed conclusions, not just figures. Reconciliation went from
 the largest lever available to no benefit. Four variants went from seed-unstable
-to stable, and two baselines from broken to competitive. Results that have not
+to stable, and three baselines turned out to be broken. Results that have not
 been regenerated from a known code state should be treated as provisional,
 however carefully they were produced.
