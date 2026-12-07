@@ -28,6 +28,15 @@
 # The lock and the default LOG live in that root, so a batch for one model
 # never blocks, or truncates the log of, a batch for another model.
 #
+# DATASET picks the data set: m5 (default; everything above is unchanged) or
+# electricity (hourly UCI load, P = 24, scripts/train_electricity.py, configs
+# configs/elec_stride_<cell>.yaml, default cells s{24,12,8,25,23}_{nocov,cov}).
+# Electricity output root, for EVERY model including Mamba:
+#   ${ART}/electricity/${MODEL}/${O}/${C}/seed_${SEED}
+# so it can never collide with an M5 tree.  EXTRA="--n-series N" sets the
+# client count (train_electricity.py default: 100).
+#   DATASET=electricity MODEL=lstm_global ./scripts/run_stride_study.sh
+#
 # The final origin O3 is sealed until the freeze: it is NOT in the default
 # ORIGINS, and running it requires UNSEAL_O3=1.
 #
@@ -49,7 +58,17 @@ main() {
 ART=${ART:-artifacts/stride}
 ORIGINS=${ORIGINS:-O1 O2}
 SEEDS=${SEEDS:-42 1 7}
-CELLS=${CELLS:-s7_nocov s7_cov s5_nocov s5_cov}
+DATASET=${DATASET:-m5}
+# Per-dataset entry script, config prefix, default cells and the summary key
+# the progress line reports.
+case "$DATASET" in
+  m5)          ENTRY=scripts/train_stage1.py;      CFG_PREFIX=stride_;      METRIC=wrmsse
+               DEFAULT_CELLS="s7_nocov s7_cov s5_nocov s5_cov" ;;
+  electricity) ENTRY=scripts/train_electricity.py; CFG_PREFIX=elec_stride_; METRIC=mean_rmsse
+               DEFAULT_CELLS="s24_nocov s24_cov s12_nocov s12_cov s8_nocov s8_cov s25_nocov s25_cov s23_nocov s23_cov" ;;
+  *) echo "REFUSING: unknown DATASET=${DATASET} (m5|electricity)" >&2; exit 1 ;;
+esac
+CELLS=${CELLS:-$DEFAULT_CELLS}
 MODEL=${MODEL:-mamba_global}
 RESUME=${RESUME:-0}
 EXTRA=${EXTRA:-}          # smoke tests only, e.g. EXTRA="--n-series 100 --epochs 2"
@@ -65,6 +84,8 @@ if [ -z "${STRIDE_FROZEN:-}" ]; then
     *) echo "REFUSING: unknown MODEL=${MODEL} (mamba_global|s4_global|lstm_global|mlp_global)" >&2
        exit 1 ;;
   esac
+  # Electricity: its own subtree for every model (the M5 layout above is untouched).
+  [ "$DATASET" = electricity ] && ROOT="${ART}/electricity/${MODEL}"
   LOG=${LOG:-${ROOT}/stride_study.log}
   case "$LOG" in /*) ;; *) LOG="${MAIN}/${LOG}" ;; esac
   mkdir -p "$ROOT"
@@ -79,8 +100,11 @@ if [ -z "${STRIDE_FROZEN:-}" ]; then
               fi ;;
   esac
   for c in $CELLS; do
-    [ -f "configs/stride_${c}.yaml" ] || { say "REFUSING: no configs/stride_${c}.yaml"; exit 1; }
+    [ -f "configs/${CFG_PREFIX}${c}.yaml" ] || { say "REFUSING: no configs/${CFG_PREFIX}${c}.yaml"; exit 1; }
   done
+  if [ "$DATASET" = electricity ] && [ ! -e "data/raw/electricity" ]; then
+    say "REFUSING: data/raw/electricity is missing (see m5_baselines/data/electricity.py)"; exit 1
+  fi
 
   local SHA WT; SHA=$(git rev-parse HEAD); WT="${MAIN}/.worktrees/${SHA:0:12}"
   if [ ! -d "$WT" ]; then
@@ -88,6 +112,12 @@ if [ -z "${STRIDE_FROZEN:-}" ]; then
       || { say "REFUSING: could not create worktree $WT"; exit 1; }
   fi
   ln -sf "${MAIN}/data/processed/features.parquet" "${WT}/data/processed/features.parquet"
+  # Electricity raw data (git-ignored).  -n: replace an existing link to the
+  # directory instead of creating a link inside it.  The hourly parquet cache
+  # is rebuilt inside the worktree by its first run.
+  if [ "$DATASET" = electricity ]; then
+    ln -sfn "${MAIN}/data/raw/electricity" "${WT}/data/raw/electricity"
+  fi
   # One batch per output tree. mkdir is atomic; the frozen runner removes the
   # lock on exit.  A stale lock (crash) is removed by hand after checking.
   if ! mkdir "${ROOT}/.lock" 2>/dev/null; then
@@ -97,7 +127,7 @@ if [ -z "${STRIDE_FROZEN:-}" ]; then
   [ "$RESUME" = 1 ] || : > "$LOG"
   STRIDE_FROZEN=1 MAIN="$MAIN" SHA="$SHA" WT="$WT" ART="$ART" LOG="$LOG" \
     ORIGINS="$ORIGINS" SEEDS="$SEEDS" CELLS="$CELLS" RESUME="$RESUME" EXTRA="$EXTRA" \
-    MODEL="$MODEL" ROOT="$ROOT" \
+    MODEL="$MODEL" ROOT="$ROOT" DATASET="$DATASET" \
     exec bash "${WT}/scripts/run_stride_study.sh"
 fi
 
@@ -109,7 +139,7 @@ if [ "$(git rev-parse HEAD)" != "$SHA" ] || [ -n "$(git status --porcelain)" ]; 
   say "REFUSING: frozen worktree $WT is not a clean checkout of $SHA"; exit 1
 fi
 local PY="${MAIN}/.venv/bin/python"
-say "STRIDE STUDY START  model=${MODEL}  sha=${SHA}  worktree=${WT}  root=${ROOT}  extra=[${EXTRA}]  origins=[${ORIGINS}]  seeds=[${SEEDS}]  cells=[${CELLS}]  resume=${RESUME}"
+say "STRIDE STUDY START  dataset=${DATASET}  model=${MODEL}  sha=${SHA}  worktree=${WT}  root=${ROOT}  extra=[${EXTRA}]  origins=[${ORIGINS}]  seeds=[${SEEDS}]  cells=[${CELLS}]  resume=${RESUME}"
 
 local n_ok=0 n_fail=0 n_skip=0 SEED O C dir tag t0 rc el w
 for SEED in $SEEDS; do
@@ -126,14 +156,14 @@ for SEED in $SEEDS; do
       fi
       rm -rf "$dir"; mkdir -p "$dir"
       t0=$SECONDS
-      "$PY" -u scripts/train_stage1.py \
-          --model "$MODEL" --config "configs/stride_${C}.yaml" --origin "$O" --seed "$SEED" \
+      "$PY" -u "$ENTRY" \
+          --model "$MODEL" --config "configs/${CFG_PREFIX}${C}.yaml" --origin "$O" --seed "$SEED" \
           --artifacts-dir "$dir" $EXTRA >>"${dir}/run.log" 2>&1
       rc=$?
       el=$((SECONDS - t0))
       if [ $rc -eq 0 ] && [ -f "${dir}/stage1_summary.json" ]; then
-        w=$("$PY" -c "import json,sys;d=json.load(open(sys.argv[1]));print(d.get('wrmsse'),'best_epoch',d.get('best_epoch'),'shift',d.get('best_shift'))" "${dir}/stage1_summary.json")
-        say "  ${tag}: OK (${el}s)  wrmsse ${w}"
+        w=$("$PY" -c "import json,sys;d=json.load(open(sys.argv[1]));print(d.get(sys.argv[2]),'best_epoch',d.get('best_epoch'),'shift',d.get('best_shift'))" "${dir}/stage1_summary.json" "$METRIC")
+        say "  ${tag}: OK (${el}s)  ${METRIC} ${w}"
         n_ok=$((n_ok+1))
       else
         say "  ${tag}: FAILED rc=${rc} (${el}s) — see ${dir}/run.log"

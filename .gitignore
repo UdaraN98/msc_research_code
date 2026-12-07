@@ -47,3 +47,9 @@ artifacts/origins/
 
 # Frozen worktrees used by long batch runs (scripts/run_stride_study.sh).
 .worktrees/
+
+# UCI ElectricityLoadDiagrams20112014 download (m5_baselines/data/electricity.py).
+# No trailing slash on purpose: in worktrees this path is a SYMLINK to the main
+# checkout's directory, and "dir/" patterns match real directories only, so a
+# symlink would show up as untracked and dirty the tree the runner refuses.
+data/raw/electricity

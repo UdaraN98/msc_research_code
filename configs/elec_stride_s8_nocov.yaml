@@ -1,0 +1,35 @@
+# Stride study, electricity (hourly, period P = 24) — stride 8, covariates nocov.
+#
+# Stride 8 g = gcd(8, 24) = 8: contexts end on 3 of the 24 hours.
+# Electricity counterpart of configs/stride_*.yaml (M5, P = 7): the same fixed
+# 10-epoch budget for every family on a genuinely held-out val day, no early
+# stopping (see configs/stride_s5_cov.yaml for why it was dropped).
+# Horizon 24 h; SEQ_LEN stays 56 (m5_baselines/models/ssm_base.py).
+# Run per origin/seed:
+#   .venv/bin/python scripts/train_electricity.py --model lstm_global \
+#       --config configs/elec_stride_s8_nocov.yaml --origin O1 --seed 42 \
+#       --artifacts-dir artifacts/stride/electricity/lstm_global/O1/s8_nocov/seed_42
+# or the batch: DATASET=electricity MODEL=lstm_global ./scripts/run_stride_study.sh
+forecast:
+  horizon: 24
+train:
+  autocast: false
+  compile:  false
+  stride:   8
+  holdout_val: true
+  early_stopping:
+    enabled: false
+models:
+  # Same fixed budget for every family (scripts/train_electricity.py --model).
+  mamba_global:
+    epochs: 10
+  s4_global:
+    epochs: 10
+  lstm_global:
+    epochs: 10
+  mlp_global:
+    epochs: 10
+future_covariates:
+  enabled: false
+inference:
+  phase_aligned: false
