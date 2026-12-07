@@ -12,6 +12,12 @@ Usage
   # quick design validation on a subset:
   uv run python scripts/train_stage1.py --config configs/exp_G_phasefix.yaml \
       --artifacts-dir artifacts/G_smoke --n-series 300 --epochs 15
+  # another model family (stride study batch B):
+  uv run python scripts/train_stage1.py --model lstm_global \
+      --config configs/stride_s5_cov.yaml --origin O1 --artifacts-dir /tmp/lstm
+
+--model picks the network (default mamba_global, the historical behaviour).
+Outputs are named after it: <model>_weights.pt, <model>_forecasts.csv.
 """
 import argparse, json, logging, sys, time
 from pathlib import Path
@@ -32,7 +38,10 @@ from m5_baselines.data.splits import DEFAULT_ORIGIN, ORIGINS, rolling_origin_spl
 from m5_baselines.evaluation.metrics import compute_wrmsse
 from m5_baselines.models.all_level_forecast import build_all_level_history
 from m5_baselines.models.future_covariates import SOURCE_COLS as FC_SOURCE_COLS
+from m5_baselines.models.lstm_global import LSTMGlobalModel
 from m5_baselines.models.mamba_global import MambaGlobalModel
+from m5_baselines.models.mlp_global import MLPGlobalModel
+from m5_baselines.models.s4_global import S4GlobalModel
 from m5_baselines.models.ssm_base import set_seed
 from m5_baselines.provenance import git_sha, write_manifest
 from run_mamba_ablation import _assert_forecasts_usable, _save_weights, _deep_merge
@@ -89,6 +98,15 @@ def oversample_aggregates(agg: pd.DataFrame, factor: int, calendar: pd.DataFrame
     # every synthetic series
     return out.merge(calendar, on='date', how='left')
 
+# --model choices -> class.  Every entry is an SSMGlobalBase, so fit/predict,
+# windowing, covariates and max_windows behave identically across families.
+MODELS = {
+    'mamba_global': MambaGlobalModel,
+    's4_global':    S4GlobalModel,
+    'lstm_global':  LSTMGlobalModel,
+    'mlp_global':   MLPGlobalModel,
+}
+
 logging.basicConfig(level=logging.INFO, format='%(asctime)s  %(levelname)s  %(message)s')
 log = logging.getLogger(__name__)
 
@@ -96,6 +114,8 @@ log = logging.getLogger(__name__)
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--config', default='configs/default.yaml')
+    ap.add_argument('--model', default='mamba_global', choices=sorted(MODELS),
+                    help='network family to train (default: mamba_global)')
     ap.add_argument('--base-config', default='configs/default.yaml')
     ap.add_argument('--artifacts-dir', default='artifacts/G')
     ap.add_argument('--seed', type=int, default=42)
@@ -114,7 +134,7 @@ def main():
     if args.config != args.base_config:
         config = _deep_merge(config, yaml.safe_load(open(args.config)))
     if args.epochs:
-        config['models']['mamba_global']['epochs'] = args.epochs
+        config.setdefault('models', {}).setdefault(args.model, {})['epochs'] = args.epochs
 
     set_seed(args.seed)
     art = Path(args.artifacts_dir); art.mkdir(parents=True, exist_ok=True)
@@ -153,8 +173,8 @@ def main():
                  f'(x{args.aggregate_oversample}) added to {n_bottom_series:,} bottom '
                  f'-> {100*n_agg/(n_agg+n_bottom_series):.1f}% of series')
 
-    m = MambaGlobalModel(config)
-    log.info(f'stride={m.stride}  future_covariates={m.future_cov_enabled}  '
+    m = MODELS[args.model](config)
+    log.info(f'model={args.model}  stride={m.stride}  max_windows={m.max_windows}  future_covariates={m.future_cov_enabled}  '
              f'epochs={m.epochs}  phase_aligned={m.phase_aligned_predict}  '
              f'include_aggregates={args.include_aggregates}')
 
@@ -163,18 +183,18 @@ def main():
     mins = (time.time() - t0) / 60
     log.info(f'Stage-1 training done in {mins:.1f} min')
 
-    wt = art / 'mamba_global_weights.pt'
+    wt = art / f'{args.model}_weights.pt'
     _save_weights(m, wt)
 
-    write_manifest(wt, seed=args.seed, config=config, variant='mamba_global',
+    write_manifest(wt, seed=args.seed, config=config, variant=args.model,
                    stage='stage1-weights', origin=days.origin)
 
     log.info('Predicting …')
     preds = m.predict(test_df)
-    _assert_forecasts_usable(preds, 'mamba_global')
-    fc_path = art / 'mamba_global_forecasts.csv'
+    _assert_forecasts_usable(preds, args.model)
+    fc_path = art / f'{args.model}_forecasts.csv'
     preds.to_csv(fc_path, index=False)
-    write_manifest(fc_path, seed=args.seed, config=config, variant='mamba_global',
+    write_manifest(fc_path, seed=args.seed, config=config, variant=args.model,
                    stage='stage1', origin=days.origin)
     log.info(f'  Forecasts → {fc_path}  ({len(preds):,} rows, {preds.date.nunique()} dates)')
 
@@ -205,7 +225,7 @@ def main():
     # Written LAST: its presence is what marks a run complete (RESUME in
     # scripts/run_stride_study.sh skips cells that have one).
     summary_path = art / 'stage1_summary.json'
-    json.dump({'seed': args.seed, 'stride': m.stride, **score,
+    json.dump({'model': args.model, 'seed': args.seed, 'stride': m.stride, **score,
                'git_sha': git_sha(), 'config': args.config,
                'include_aggregates': args.include_aggregates,
                'aggregate_oversample': args.aggregate_oversample if args.include_aggregates else 0,
@@ -214,6 +234,9 @@ def main():
                'origin': days.origin,
                'test_days': [days.test_days[0], days.test_days[-1]],
                'holdout_val': m.holdout_val,
+               'max_windows': m.max_windows,
+               'n_windows': m.n_windows_,
+               'n_windows_before_cap': m.n_windows_total_,
                'early_stopping': m.early_stop_enabled,
                'epochs_run': len(m.val_curve_) or m.epochs,
                'best_epoch': m.best_epoch_,
