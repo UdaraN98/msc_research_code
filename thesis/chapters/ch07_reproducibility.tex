@@ -1,3 +1,230 @@
-% Chapter 7 — Reproducibility lessons.  TODO: draft (sprint Days 6-9).
+% Chapter 7 — Reproducibility: silent failures and safeguards
+% Sources: report/supervision_report_v3.tex (Part III, reproducibility work
+%   package), report/supervision_report_v4.tex, STAGE1_RESULTS.md,
+%   RECONCILIATION_RESULTS.md, REGENERATION_RESULTS.md,
+%   artifacts/regen_failed_serial/README.md, artifacts/audit/BASELINE_AUDIT.md,
+%   scripts/run_stride_study.sh (header comments), git history.
 \chapter{Reproducibility: Silent Failures and Safeguards}
 \label{ch:reproducibility}
+
+Most of the corrections in this thesis did not come from new modelling ideas.
+They came from finding out that a number already reported was wrong. This
+chapter collects those failures. Its aim is not completeness for its own sake:
+the failures share one property that matters for anyone running similar
+experiments. \textbf{None of them raised an error.} Each produced a plausible
+number that entered a results table looking like any other.
+
+The chapter groups the failures into four kinds:
+\begin{itemize}[noitemsep]
+  \item failures of provenance, where a reported number cannot be tied to the code that produced it;
+  \item silent numerical failures in the pipeline;
+  \item failures of evaluation;
+  \item failures of the batch infrastructure itself.
+\end{itemize}
+It closes with the safeguards adopted and the general lessons they suggest.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Failures of provenance}
+
+\paragraph{A results table assembled from several code states.} The original
+reconciliation ablation reported two losses, \code{wrmsse} and
+\code{levelwise\_wls}, 28\% apart (0.904 against 1.164). On this data they are
+the same function (Chapter~\ref{ch:reconciliation}). Re-running both under the
+published conditions, plus a repeat of one of them, gave 0.90945 in all three
+runs: the harness was deterministic, and neither published value could be
+reproduced.
+
+The cause was the cache. The forecast files behind those rows had been written
+four days \emph{before} the ablation code was first committed. The ablation
+script skipped any variant whose forecast file already existed, so those rows
+were never regenerated and were carried into every later table. Even a
+``forced'' rerun did not fix this. The flag stopped the script from \emph{reading}
+the cache, but the accumulation step collected every forecast file on disk, so
+the stale rows came back.
+
+\paragraph{Results whose code no longer exists.} An accidental loss of source
+files during the project removed the code for two baselines (a feature-input
+S4D and a longer-trained N-BEATS) while their output files remained. Their
+numbers survive in early reports but cannot be attributed to any code in the
+repository, and they are not used in this thesis.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Silent numerical failures}
+
+\paragraph{The weekly-phase defect.} The largest error in the project is the
+subject of Chapter~5. With a training stride of seven and no calendar input,
+the sequence models learned the weekday from output position and emitted every
+forecast two days out of phase, inverting the store's weekly profile. Nothing
+in the training loss revealed it. It was found only because the forecasts were
+compared with the actuals at the aggregate level.
+
+\paragraph{Variants corrupted by shared process state.} The first attempt to
+regenerate the ablation ran all ten variants in one Python process. Variants
+six to nine produced forecasts that were entirely missing values, and the tenth
+never finished. That was first read as too short a training budget
+destabilising the fine-tuning. The diagnosis was wrong: run on its own from the
+same saved weights, one of the failed variants trained normally to completion.
+
+The failure tracked a variant's \emph{position} in the sweep, not its loss.
+Variant five, \code{erm}, was the turning point. It fits a free
+$3049 \times 9180$ matrix, ran 5.4 times slower than in isolation, and returned
+a WRMSSE \textbf{17\% different} from its isolated value. Every variant after it
+was destroyed.
+
+The variants that produced only missing values were the \emph{harmless}
+failures, because they were visibly broken. \code{erm} was the dangerous one: a
+wrong number that looked entirely normal. Re-seeding the random generators
+before each variant, added earlier precisely to remove order effects, could
+not help. It resets random state, not allocator or library state.
+
+\paragraph{Missing forecasts scored as blanks.} The reason the broken variants
+nearly passed unnoticed is that a forecast file of missing values was collected
+back into the results like any other. WRMSSE then scored it as missing data
+rather than raising an error.
+
+\paragraph{A half-trained model reported as ready.} A base model reported itself
+ready whenever its network object existed. Training builds the network before
+the first epoch, so a run that crashed mid-training handed a half-trained,
+never-saved model to three dependent variants, whose results entered the table
+normally.
+
+\paragraph{A covariate table that did not cover the forecast period.} The
+calendar covariates were first built from the training data alone, and lookups
+outside that range were silently clamped to its last row. Every forecast day
+therefore reported the same weekday, defeating the purpose of the covariates
+while producing plausible forecasts.
+
+\paragraph{Stale code in a running process.} After that clamping was fixed, the
+first forecasts from a retrained model still scored 1.303 instead of 0.490. The
+training process had imported the old code at launch, and Python does not
+re-import modules mid-run, so prediction at the end of training still used the
+clamping path. The weights were never at fault.
+
+\paragraph{Forecasts written under the wrong identifiers.} The exponential
+smoothing baseline wrote each item's forecast under another item's identifier.
+Two orderings disagreed:
+\begin{itemize}[noitemsep]
+  \item the columns of $\mathbf{S}$ follow the order of the sales file;
+  \item the code read the bottom rows of the reconciled matrix in alphabetical order.
+\end{itemize}
+The two orders match for none of the 3{,}049 items. The store total is unchanged
+by any reordering of items, so the top-level error looked normal (RMSSE 0.49)
+while category-level errors were around 4.3. Corrected, the baseline's WRMSSE
+falls from 2.589 to 0.576.
+
+\paragraph{A library default.} N-BEATS forecasts at every level were about 28\%
+too low. The forecasting library's default training loss is the mean absolute
+error, whose optimum is each series' median, and for M5's many intermittent
+items that is close to zero. More training made this worse, not better.
+Separately, a configuration value meant as epochs was passed as optimiser steps,
+so the original model had taken 15 gradient steps in total. With a squared-error
+loss and validation-based stopping, WRMSSE falls from 1.58 to about 0.79.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Failures of evaluation}
+
+\paragraph{A significance test that could not see the metric.} Section~\ref{sec:significance}
+describes how a test on bottom-level errors could call a reconciliation method
+significantly better while it was significantly worse on WRMSSE. The test was
+answering a different question from the one being reported.
+
+\paragraph{A validation loss that was not held out.} The per-epoch validation
+loss used to justify the training budget was computed on targets the model had
+been trained on. For covariate models it was also computed without the
+covariates (Section~\ref{sec:evaluation-design}).
+
+\paragraph{Early stopping as a confound.} Early stopping on a noisy validation
+curve fired only in some experimental cells. In a comparison between cells,
+that turned a training-length difference into an apparent treatment effect.
+One cell's score moved from 0.827 to 0.570 when early stopping was removed.
+
+\paragraph{One window, selected on.} The phase defect was found on the final
+test window, which is why later work moved design decisions to earlier
+development windows (Section~\ref{sec:evaluation-design}).
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Failures of the batch infrastructure}
+
+\paragraph{Editing a running script.} A shell script is read incrementally
+while it runs. A validation batch whose runner script was edited mid-run picked
+up the new text partway through, deleted the output of a run it had just
+finished, and then stopped on a syntax error. On a multi-day batch the same
+event could silently destroy completed results.
+
+\paragraph{Untracked outputs marking every run ``modified''.} Provenance
+manifests record the commit and whether the working tree was clean at the time
+of writing. Output files that were neither tracked nor ignored made the tree
+``dirty'' as soon as the first run finished. Every later run in the same batch
+would then have recorded a modified, unidentifiable code state.
+
+\paragraph{The machine sleeping.} A batch on a laptop paused for fourteen hours
+when the machine slept on battery with its lid closed. Software sleep prevention
+does not override that. Nothing failed, but one run's recorded duration became
+meaningless.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Safeguards adopted}
+
+Table~\ref{tab:safeguards} pairs each failure with the safeguard that now
+prevents it or makes it loud.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{4.6cm}>{\raggedright\arraybackslash}X}
+\toprule
+Failure & Safeguard \\
+\midrule
+Table mixed from several code states & Provenance manifest on every artefact; loaders refuse to merge artefacts from different commits; caches cleared on a forced run \\
+Shared process state & One interpreter per run \\
+Missing-value forecasts & Optimiser refuses a non-finite loss; no forecast with missing values can be written; a post-run health check per seed \\
+Half-trained model reported ready & Readiness requires a completed, saved model \\
+Covariate clamping & Covariate lookups raise outside their range; the table is extended over the forecast period explicitly \\
+Stale code in a running process & Batches run from a frozen checkout of one commit \\
+Wrong forecast identifiers & Forecasts written in the column order of $\mathbf{S}$; a test on a deliberately shuffled toy hierarchy \\
+Library default loss & Loss and training length set explicitly in configuration and logged \\
+Test blind to the metric & Bootstrap of the exact WRMSSE difference \\
+Validation not held out & Training windows and scaling stop before validation; validation sees the same inputs as training \\
+Early-stopping confound & Fixed training budget for comparisons between cells \\
+Selection on the test window & Development origins; a sealed final origin \\
+Editing a running script & Runner re-executes from the frozen checkout and is parsed in full before running \\
+Dirty-tree manifests & Batch outputs git-ignored; the runner refuses to start from a modified tree \\
+\bottomrule
+\end{tabularx}
+\caption{Failures found during this project and the safeguards adopted. Each
+safeguard is covered by an automated test where possible; the test suite grew
+from 69 to over 400 tests during the project.}
+\label{tab:safeguards}
+\end{table}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Lessons}
+
+\paragraph{Plausible numbers are the dangerous failure mode.} Every failure in
+this chapter produced a number in a plausible range. The failures that raised
+errors, or produced obviously broken output, were the cheapest to find. The
+practical rule that follows is to make failures loud: refuse rather than clamp,
+refuse rather than skip, refuse rather than score missing values as blanks.
+
+\paragraph{Order and state are experimental variables.} Running experiments in
+sequence in one process, or reusing cached results, silently adds the order of
+execution and the history of the code as hidden factors in the design. Process
+isolation and single-commit provenance remove them outright. Approximations,
+such as re-seeding, do not.
+
+\paragraph{Test the metric that is reported.} An evaluation that does not
+measure the reported quantity can contradict it, as the significance test did
+here. The same holds for validation curves that are not truly held out.
+
+\paragraph{Compare against a baseline that cannot share the defect.} The phase
+defect was diagnosable because LightGBM, which receives calendar features
+directly, was unaffected under the identical evaluation code. That ruled out the
+harness and pointed at the model. Every pipeline benefits from one model that
+would fail differently.
+
+\paragraph{Corrections change conclusions, not only numbers.} The corrections
+in this chapter changed conclusions, not just figures. Reconciliation went from
+the largest lever available to no benefit. Four variants went from seed-unstable
+to stable, and two baselines from broken to competitive. Results that have not
+been regenerated from a known code state should be treated as provisional,
+however carefully they were produced.
