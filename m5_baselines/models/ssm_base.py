@@ -847,3 +847,125 @@ class SSMGlobalBase(BaseModel):
                              'lower': f, 'upper': f})
 
         return pd.DataFrame(rows)
+
+    # ── predict from arbitrary issue times (rolling origin) ──────────────────
+    def predict_at(self, history_df: pd.DataFrame, issue_times,
+                   future_df: pd.DataFrame | None = None,
+                   batch_size: int = 2048) -> pd.DataFrame:
+        """Direct H-step forecasts issued at each of `issue_times`.
+
+        For every series in history_df and every issue time tau:
+          context = the last SEQ_LEN rows of that series with date < tau
+                    (zero-padded on the left if shorter, as in predict()),
+                    divided by the per-series scale stored by fit();
+          targets = tau + j*step, j = 0..horizon-1 (step = the covariate
+                    builder's step: a day for m5_daily, an hour for hourly).
+        Rows at or after tau are never read, so history_df may hold actuals
+        past the issue times (e.g. the whole test window): a forecast sees
+        only what is known at its issue time.  The context must end exactly
+        one step before tau (a gap would silently shift the phase): ValueError
+        otherwise.
+
+        Covariate rows for the targets come from the fitted builder, extended
+        with the target dates (hourly: from the timestamps alone; m5_daily:
+        from `future_df`, which must carry the builder's source columns).
+        self.future_cov_ is left unchanged.
+
+        predict() is untouched (M5 stays bit-identical); for tau = end of
+        history + step this returns the same forecasts up to float rounding
+        of the batched forward pass (tests/test_predict_at.py).  Raw input
+        mode only, and not combined with inference.phase_aligned (here the
+        issue time itself sets the phase).
+
+        Returns DataFrame[series_id, issue_time, date, step, point_forecast],
+        one row per (series, issue time, horizon step).
+        """
+        if self.net is None:
+            raise RuntimeError('Call fit() before predict_at().')
+        if self.input_mode != 'raw':
+            raise NotImplementedError('predict_at supports input_mode="raw" only')
+        if self.phase_aligned_predict:
+            raise NotImplementedError('predict_at does not combine with inference.phase_aligned')
+
+        step = pd.Timedelta(self.future_cov_cls.step)
+        issue = pd.DatetimeIndex(pd.to_datetime(list(issue_times))).sort_values()
+        if issue.empty or issue.has_duplicates:
+            raise ValueError('issue_times must be non-empty and distinct')
+        H = self.horizon
+        offs = np.array([(step * j).to_timedelta64() for j in range(H)],
+                        dtype='timedelta64[ns]')
+        targets = issue.values.astype('datetime64[ns]')[:, None] + offs[None, :]  # (n_i, H)
+        n_i = len(issue)
+
+        # Covariate rows per issue time; one calendar grid serves every series.
+        fut = None
+        if self.future_cov_enabled and self.future_cov_ is not None:
+            if self.future_cov_cls.source_cols:
+                if future_df is None:
+                    raise ValueError(f'{self.future_cov_builder} covariates need future_df '
+                                     'with the calendar columns of the target dates')
+                cov = self.future_cov_.extend(future_df)
+            else:
+                cov = self.future_cov_.extend(
+                    pd.DataFrame({'date': np.unique(targets.reshape(-1))}))
+            fut = cov.rows_for(targets.reshape(-1)).reshape(n_i, H, -1).astype(np.float32)
+
+        h = history_df[['id', 'date', 'sales']].copy()
+        h['date'] = pd.to_datetime(h['date'])
+        h = h.sort_values(['id', 'date'])
+        prev = (issue - step).values.astype('datetime64[ns]')
+        xs, uids, scales = [], [], []
+        for uid, g in h.groupby('id', sort=True):
+            dates = g['date'].values.astype('datetime64[ns]')
+            vals = g['sales'].values.astype(np.float32)
+            scale = self.scales_.get(uid, 1.0)
+            pos = np.searchsorted(dates, issue.values.astype('datetime64[ns]'), side='left')
+            ok = (pos > 0) & (dates[np.maximum(pos - 1, 0)] == prev)
+            if not ok.all():
+                k = int(np.flatnonzero(~ok)[0])
+                raise ValueError(f'{uid}: no context row at {issue[k] - step}, one step '
+                                 f'before issue time {issue[k]}')
+            for p in pos:
+                ctx = vals[max(0, p - SEQ_LEN):p]
+                if len(ctx) < SEQ_LEN:
+                    ctx = np.concatenate([np.zeros(SEQ_LEN - len(ctx), np.float32), ctx])
+                xs.append(ctx / scale)
+            uids.append(uid)
+            scales.append(scale)
+        n_s = len(uids)
+
+        X = np.stack(xs).astype(np.float32)[:, :, None]       # (n_s*n_i, SEQ_LEN, 1)
+        sidx = None
+        if self.conditioning_enabled and all(u in self.series_id_to_idx for u in uids):
+            sidx = np.repeat([self.series_id_to_idx[u] for u in uids], n_i).astype(np.int64)
+
+        self.net.eval()
+        out = []
+        with torch.no_grad():
+            for a in range(0, len(X), batch_size):
+                b = slice(a, a + batch_size)
+                kw = {}
+                if sidx is not None:
+                    kw['series_idx'] = torch.tensor(sidx[b], dtype=torch.long,
+                                                    device=self.device)
+                if fut is not None:
+                    rows = np.arange(len(X))[b] % n_i            # issue index of each row
+                    kw['future_cov'] = torch.tensor(fut[rows]).to(self.device)
+                out.append(self.net(torch.tensor(X[b]).to(self.device), **kw)
+                           .cpu().numpy().reshape(-1, H))
+        P = np.concatenate(out)                                # (n_s*n_i, H) float32
+
+        # Same arithmetic as predict(): float32 prediction x the series scale.
+        sc = np.repeat(np.asarray(scales, dtype=np.float32), n_i)[:, None]
+        if self.loss_type == 'tweedie':
+            fc = np.exp(np.clip(P, -30.0, 15.0)) * sc
+        else:
+            fc = np.clip(P * sc, 0.0, None)
+
+        return pd.DataFrame({
+            'series_id': np.repeat(np.asarray(uids, dtype=object), n_i * H),
+            'issue_time': np.tile(np.repeat(issue.values, H), n_s),
+            'date': np.tile(targets.reshape(-1), n_s),
+            'step': np.tile(np.arange(H), n_s * n_i),
+            'point_forecast': fc.reshape(-1).astype(float),
+        })
