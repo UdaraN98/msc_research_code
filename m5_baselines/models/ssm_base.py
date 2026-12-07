@@ -21,7 +21,7 @@ from abc import abstractmethod
 from .base import BaseModel
 from ..losses import tweedie_nll
 from ..device import setup_device, autocast_ctx, try_compile
-from .future_covariates import FutureCovariates, FUTURE_COV_DIM, SOURCE_COLS as FC_SOURCE_COLS
+from .future_covariates import FutureCovariates, FUTURE_COV_DIM, get_builder
 
 logger = logging.getLogger(__name__)
 
@@ -148,11 +148,16 @@ class SSMGlobalBase(BaseModel):
         # ── Known-future covariates (default off) ─────────────────────────────
         fc_cfg = config.get('future_covariates', {})
         self.future_cov_enabled = bool(fc_cfg.get('enabled', False))
-        self.future_cov_ = None      # FutureCovariates, built in fit()
+        self.future_cov_ = None      # builder instance, built in fit()
+        # Which calendar to build: 'm5_daily' (default; M5 daily, 15 dims) or
+        # 'hourly' (hour-of-day + day-of-week, 31 dims).  The class also fixes
+        # the forecast-step spacing predict() lays the horizon out with.
+        self.future_cov_builder = fc_cfg.get('builder', None) or 'm5_daily'
+        self.future_cov_cls = get_builder(self.future_cov_builder)
         # Width of one covariate row.  Networks size their covariate head from
         # this attribute, not the module constant, so a builder with a
         # different layout (e.g. hourly calendars) can set it and plug in.
-        self.future_cov_dim = FUTURE_COV_DIM
+        self.future_cov_dim = self.future_cov_cls.dim
 
         # ── Phase-aligned inference (default off: preserves prior behaviour) ──
         # Training windows are generated at a fixed STRIDE, so every window's
@@ -458,13 +463,14 @@ class SSMGlobalBase(BaseModel):
                 'future_covariates is currently supported for input_mode="raw" only'
             )
         if self.future_cov_enabled:
-            missing = [c for c in FC_SOURCE_COLS if c not in train_df.columns]
+            src = self.future_cov_cls.source_cols
+            missing = [c for c in src if c not in train_df.columns]
             if missing:
                 raise ValueError(
                     f'future_covariates.enabled=true but train_df lacks {missing}. '
                     'Pass the engineered feature frame, not a bare id/date/sales frame.'
                 )
-            needed = needed + [c for c in FC_SOURCE_COLS if c not in needed]
+            needed = needed + [c for c in src if c not in needed]
 
         dfs = [train_df[needed]]
         if val_df is not None:
@@ -473,7 +479,7 @@ class SSMGlobalBase(BaseModel):
         combined['date'] = pd.to_datetime(combined['date'])
 
         if self.future_cov_enabled:
-            self.future_cov_ = FutureCovariates(combined)
+            self.future_cov_ = self.future_cov_cls(combined)
             width = self.future_cov_.M.shape[1]
             if width != self.future_cov_dim:
                 raise ValueError(
@@ -721,13 +727,14 @@ class SSMGlobalBase(BaseModel):
         # cover the forecast horizon.  Fold the horizon's calendar in here —
         # it is deterministic and known in advance, so this is not leakage.
         if self.future_cov_enabled and self.future_cov_ is not None:
-            have = [c for c in FC_SOURCE_COLS if c in test_df.columns]
-            if len(have) == len(FC_SOURCE_COLS):
+            src = self.future_cov_cls.source_cols
+            have = [c for c in src if c in test_df.columns]
+            if len(have) == len(src):
                 self.future_cov_ = self.future_cov_.extend(test_df)
             else:
                 logger.warning(
                     'future covariates enabled but test_df lacks '
-                    f'{sorted(set(FC_SOURCE_COLS) - set(have))}; '
+                    f'{sorted(set(src) - set(have))}; '
                     'horizon calendar cannot be resolved'
                 )
 
@@ -793,9 +800,10 @@ class SSMGlobalBase(BaseModel):
 
             xt = torch.tensor(ctx).to(self.device)
 
-            # Slot j predicts (context_end + 1 + j) days, so the covariate block
+            # Slot j predicts (context_end + 1 + j) steps, so the covariate block
             # is anchored on the context's own last date — which the phase trim
-            # may have moved back — not on the first test date.
+            # may have moved back — not on the first test date.  One step is a
+            # day for the M5 builder and an hour for the hourly one.
             fut_t = None
             if self.future_cov_enabled and self.future_cov_ is not None:
                 if last_ctx_date is None:
@@ -805,7 +813,8 @@ class SSMGlobalBase(BaseModel):
                     )
                 else:
                     fut_dates = pd.date_range(
-                        last_ctx_date + pd.Timedelta(days=1), periods=self.horizon
+                        last_ctx_date + self.future_cov_cls.step,
+                        periods=self.horizon, freq=self.future_cov_cls.freq,
                     )
                     fut = self.future_cov_.rows_for(fut_dates.values)
                     fut_t = torch.tensor(

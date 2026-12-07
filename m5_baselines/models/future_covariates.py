@@ -18,6 +18,10 @@ step at the head rather than per context step at the encoder.  The network
 no longer has to infer the weekday from position, which makes it robust to
 any context alignment and lets STRIDE be chosen freely.
 
+Two builders share one interface (rows_for / extend / merge / M / dates),
+selected by config `future_covariates.builder` (see COVARIATE_BUILDERS):
+`m5_daily` (the default, below) and `hourly` (electricity, end of module).
+
 Layout (FUTURE_COV_DIM = 15)
 ----------------------------
     0-6   day-of-week one-hot (M5 `wday`, 1-7)
@@ -82,15 +86,30 @@ class FutureCovariates:
     """
 
     dim = FUTURE_COV_DIM
+    # Columns fit() must carry through for this builder (see SOURCE_COLS).
+    source_cols = SOURCE_COLS
+    # Spacing of consecutive forecast steps: predict() lays the horizon out as
+    # pd.date_range(context_end + step, periods=horizon, freq=freq).
+    freq = 'D'
+    step = pd.Timedelta(days=1)
 
     def __init__(self, df: pd.DataFrame):
         if 'date' not in df.columns:
-            raise ValueError("FutureCovariates needs a 'date' column")
+            raise ValueError(f"{type(self).__name__} needs a 'date' column")
         u = (df.drop_duplicates(subset='date')
                .sort_values('date')
                .reset_index(drop=True))
         self.dates = pd.to_datetime(u['date']).to_numpy().astype('datetime64[ns]')
-        self.M = _build_matrix(u)
+        self.M = self._build(u)
+
+    @staticmethod
+    def _build(u: pd.DataFrame) -> np.ndarray:
+        return _build_matrix(u)
+
+    @staticmethod
+    def _show(ts: pd.Timestamp):
+        """How a date is printed in error messages (a day, for daily data)."""
+        return ts.date()
 
     def __len__(self) -> int:
         return len(self.dates)
@@ -112,10 +131,10 @@ class FutureCovariates:
         )
         if out_of_range.any():
             n_bad = int(out_of_range.sum())
-            first = pd.Timestamp(d[out_of_range][0]).date()
+            first = self._show(pd.Timestamp(d[out_of_range][0]))
             msg = (f'{n_bad} of {len(d)} requested dates are not in the covariate '
-                   f'range {pd.Timestamp(self.dates[0]).date()}..'
-                   f'{pd.Timestamp(self.dates[-1]).date()} (first: {first}). '
+                   f'range {self._show(pd.Timestamp(self.dates[0]))}..'
+                   f'{self._show(pd.Timestamp(self.dates[-1]))} (first: {first}). '
                    'Extend the covariates with the forecast horizon.')
             if strict:
                 raise KeyError(msg)
@@ -130,11 +149,16 @@ class FutureCovariates:
         advance, so folding in the forecast horizon's calendar is not leakage —
         it is the premise of a known-future covariate.
         """
-        return self.merge(FutureCovariates(df))
+        return self.merge(type(self)(df))
 
     def merge(self, other: 'FutureCovariates') -> 'FutureCovariates':
         """Union of two date ranges (e.g. train+val history and the test horizon)."""
-        merged = object.__new__(FutureCovariates)
+        if type(other) is not type(self):
+            # Different builders have different column layouts; stacking their
+            # rows would silently mix meanings under one column index.
+            raise TypeError(f'cannot merge {type(other).__name__} into '
+                            f'{type(self).__name__}')
+        merged = object.__new__(type(self))
         all_d = np.concatenate([self.dates, other.dates])
         allM = np.concatenate([self.M, other.M], axis=0)
         keep = np.unique(all_d, return_index=True)[1]
@@ -142,3 +166,71 @@ class FutureCovariates:
         merged.dates = all_d[keep][srt]
         merged.M = allM[keep][srt]
         return merged
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Hourly calendar (electricity, seasonal period P = 24)
+#
+# Layout (HOURLY_COV_DIM = 31)
+#     0-23   hour-of-day one-hot (0-23)
+#     24-30  day-of-week one-hot (Monday = 0)
+#
+# Both are deterministic functions of the timestamp, so this builder reads the
+# 'date' column only and needs no source columns: it cannot silently produce
+# zeros because a column was dropped on the way in.
+
+HOURLY_COV_DIM = 31
+
+
+def _build_hourly_matrix(u: pd.DataFrame) -> np.ndarray:
+    """(n_hours, HOURLY_COV_DIM) from unique hourly timestamps."""
+    ts = pd.DatetimeIndex(pd.to_datetime(u['date']))
+    off_hour = ts != ts.floor('h')
+    if off_hour.any():
+        raise ValueError(f'HourlyCovariates needs timestamps on the hour; '
+                         f'{int(off_hour.sum())} are not (first: {ts[off_hour][0]})')
+    n = len(ts)
+    M = np.zeros((n, HOURLY_COV_DIM), dtype=np.float32)
+    M[np.arange(n), ts.hour.to_numpy()] = 1.0
+    M[np.arange(n), 24 + ts.dayofweek.to_numpy()] = 1.0
+    return M
+
+
+class HourlyCovariates(FutureCovariates):
+    """Hour-of-day + day-of-week calendar keyed by hourly timestamp.
+
+    Same interface and strictness as FutureCovariates: rows_for() raises on
+    any timestamp it was not built with, so extend() it with the forecast
+    horizon before predicting.
+    """
+
+    dim = HOURLY_COV_DIM
+    source_cols = ()
+    freq = 'h'
+    step = pd.Timedelta(hours=1)
+
+    @staticmethod
+    def _build(u: pd.DataFrame) -> np.ndarray:
+        return _build_hourly_matrix(u)
+
+    @staticmethod
+    def _show(ts: pd.Timestamp):
+        return ts
+
+
+# config future_covariates.builder -> class.  'm5_daily' is the default, so a
+# config without the key builds exactly what it always did.
+COVARIATE_BUILDERS = {
+    'm5_daily': FutureCovariates,
+    'hourly': HourlyCovariates,
+}
+DEFAULT_BUILDER = 'm5_daily'
+
+
+def get_builder(name: str | None = None) -> type:
+    """Builder class for a config name (None -> the M5 daily default)."""
+    name = DEFAULT_BUILDER if name is None else name
+    if name not in COVARIATE_BUILDERS:
+        raise ValueError(f'unknown future_covariates.builder {name!r}; '
+                         f'expected one of {sorted(COVARIATE_BUILDERS)}')
+    return COVARIATE_BUILDERS[name]
