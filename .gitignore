@@ -53,3 +53,7 @@ artifacts/origins/
 # checkout's directory, and "dir/" patterns match real directories only, so a
 # symlink would show up as untracked and dirty the tree the runner refuses.
 data/raw/electricity
+
+# Per-run outputs of scripts/rerun_baseline.py (CSVs, Lightning logs).
+# Findings are committed in artifacts/audit/BASELINE_AUDIT.md.
+artifacts/audit/*/
