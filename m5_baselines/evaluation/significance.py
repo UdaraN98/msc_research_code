@@ -116,3 +116,60 @@ def paired_delta_summary(deltas) -> dict:
                      if len(d) else 1.0)
     out['wilcoxon_p'] = float(wilcoxon(d).pvalue) if len(d) >= 6 else None
     return out
+
+
+def wrmsse_contrast_test(parts, Qs, coefs, block: int = 7, n_boot: int = 2000,
+                         seed: int = 0, alpha: float = 0.05) -> dict:
+    """Exact-metric bootstrap of a linear contrast of WRMSSEs.
+
+        delta = sum_j coefs[j] * WRMSSE(Q_j)
+
+    Same circular block bootstrap over test days as wrmsse_delta_test, with
+    every term resampled on the SAME day indices so the terms stay paired.
+    Uses:
+      * a 2x2 interaction, (s7_cov - s5_cov) - (s7_nocov - s5_nocov):
+        Qs = [Q_7c, Q_5c, Q_7n, Q_5n], coefs = [1, -1, -1, 1];
+      * a seed-averaged difference on a shared test window:
+        coefs = [1/n, -1/n] * n_seeds.
+    `parts` is one wrmsse_parts dict, or a list giving each term its own parts
+    (all with the same number of test days).  With coefs [1, -1] this
+    reproduces wrmsse_delta_test exactly (same RNG draws).
+    """
+    from .metrics import wrmsse_from_parts
+    Qs = list(Qs)
+    coefs = np.asarray(coefs, dtype=float)
+    if not Qs or len(Qs) != len(coefs):
+        raise ValueError(f'{len(Qs)} Q matrices but {len(coefs)} coefficients')
+    P = list(parts) if isinstance(parts, (list, tuple)) else [parts] * len(Qs)
+    if len(P) != len(Qs):
+        raise ValueError('pass one parts dict per Q matrix, or a single shared one')
+    n_days = Qs[0].shape[1]
+    for p, Q in zip(P, Qs):
+        if Q.shape[1] != n_days or Q.shape[0] != p['W'].shape[0]:
+            raise ValueError(f'shape mismatch: Q {Q.shape}, W {p["W"].shape}, '
+                             f'expected {n_days} days')
+    delta = float(sum(c * wrmsse_from_parts(p, Q) for c, p, Q in zip(coefs, P, Qs)))
+
+    rng = np.random.default_rng(seed)
+    n_blocks = int(np.ceil(n_days / block))
+    boots = np.empty(n_boot)
+    for b in range(n_boot):
+        starts = rng.integers(0, n_days, n_blocks)
+        idx = ((starts[:, None] + np.arange(block)) % n_days).ravel()[:n_days]
+        boots[b] = sum(c * (p['W'] @ np.sqrt(Q[:, idx].mean(axis=1)))
+                       for c, p, Q in zip(coefs, P, Qs))
+    lo, hi = np.quantile(boots, [alpha / 2, 1 - alpha / 2])
+    pv = 2 * min((boots <= 0).sum() + 1, (boots >= 0).sum() + 1) / (n_boot + 1)
+    return {'delta': delta, 'ci_low': float(lo), 'ci_high': float(hi),
+            'p_value': float(min(pv, 1.0)), 'n_boot': n_boot, 'block': block}
+
+
+def holm_adjust(pvalues) -> list:
+    """Holm step-down adjusted p-values (family-wise error); input order kept."""
+    p = np.asarray(pvalues, dtype=float)
+    adj = np.empty(len(p))
+    running = 0.0
+    for rank, i in enumerate(np.argsort(p, kind='stable')):
+        running = max(running, min(1.0, (len(p) - rank) * p[i]))
+        adj[i] = running
+    return adj.tolist()
