@@ -24,10 +24,13 @@ Preprocessing (deterministic)
    The sum is in "kW x 15 min" units (= 4 x kWh); every metric used here is
    scale-free, so the unit does not matter.
 2. Every series starts on 2012-01-01 00:00 and ends 2014-12-31 23:00 (26,304
-   hours).  Many clients join during 2011 with leading zeros; a client is kept
-   only if it had a non-zero reading BEFORE 2012 (so its 2012+ series has no
-   leading-zero stretch) and a non-zero reading on the final day (so the test
-   windows are not dead air).
+   hours).  Clients join at different times with leading zeros (160 of the
+   370 start exactly at 2012-01-01 00:00, ~50 later).  A client is kept only
+   if it has a non-zero reading on 2012-01-01 or earlier (so its series has
+   no leading-zero stretch), a non-zero reading on the final day (so the test
+   windows are not dead air), and at most MAX_ZERO_DAYS all-zero calendar
+   days in the window (drops dead-meter stretches, e.g. MT_132's 108 days).
+   On the real file this keeps 315 of 370 clients.
 3. N clients (default 100) are drawn from the kept ones with a FIXED data seed
    (CLIENT_SEED), independent of the training seed: every training seed sees the
    same clients.  The draw is a seeded permutation, so the N-client set is a
@@ -38,7 +41,7 @@ Preprocessing (deterministic)
    (24 rows every day), which is what the calendar covariates key on.
 
 The hourly wide frame of all kept clients is cached at
-data/processed/electricity_hourly_v1.parquet (git-ignored); the client draw
+data/processed/electricity_hourly_v2.parquet (git-ignored); the client draw
 and the long frame are rebuilt from it on every load.
 
 Rolling origins (H = 24 h)
@@ -67,7 +70,8 @@ logger = logging.getLogger(__name__)
 
 ZIP_NAME = 'electricityloaddiagrams20112014.zip'
 TXT_NAME = 'LD2011_2014.txt'
-CACHE_NAME = 'electricity_hourly_v1.parquet'
+CACHE_NAME = 'electricity_hourly_v2.parquet'   # bump when the selection changes
+MAX_ZERO_DAYS = 7        # dead-meter filter: at most a week of all-zero days
 RAW_DIR = 'data/raw/electricity'
 PROCESSED_DIR = 'data/processed'
 
@@ -135,16 +139,22 @@ def select_clients(hourly: pd.DataFrame, start=START, end=END) -> pd.DataFrame:
     has_any = nz.any(axis=0)
     first_pos = np.argmax(nz, axis=0)                      # first non-zero row
     last_pos = len(idx) - 1 - np.argmax(nz[::-1], axis=0)  # last non-zero row
+    first_day_end = pd.Timestamp(start) + pd.Timedelta(days=1)
     last_day = pd.Timestamp(end).normalize()
+    in_win = (idx >= start) & (idx <= end)
+    win = hourly.loc[in_win]
+    zero_days = (win.groupby(win.index.normalize()).sum() == 0).sum().to_numpy()
     keep = (has_any
-            & (first_pos < idx.searchsorted(pd.Timestamp(start)))
-            & (last_pos >= idx.searchsorted(last_day)))
-    clipped = hourly.loc[(idx >= start) & (idx <= end), hourly.columns[keep]]
+            & (first_pos < idx.searchsorted(first_day_end))
+            & (last_pos >= idx.searchsorted(last_day))
+            & (zero_days <= MAX_ZERO_DAYS))
+    clipped = win.loc[:, hourly.columns[keep]]
     expected = pd.date_range(start, end, freq='h')
     if not clipped.index.equals(expected):
         raise ValueError('hourly grid has gaps between START and END')
     logger.info(f'Electricity: kept {int(keep.sum())} of {hourly.shape[1]} clients '
-                f'(non-zero before {pd.Timestamp(start).date()} and on {last_day.date()})')
+                f'(non-zero on {pd.Timestamp(start).date()} and on {last_day.date()}, '
+                f'<= {MAX_ZERO_DAYS} all-zero days)')
     return clipped
 
 

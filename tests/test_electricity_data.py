@@ -20,14 +20,18 @@ WIN_END = pd.Timestamp('2012-01-02 23:00')
 
 
 def _raw_frame():
-    """15-min wide frame: MT_001/004 healthy, MT_002 starts late, MT_003 dies."""
+    """15-min wide frame: MT_001/004 healthy, MT_002 starts late, MT_003 dies,
+    MT_005 is zero through 2011 and starts exactly at the window start (kept:
+    the 2012 window has no leading zeros)."""
     idx = pd.date_range(RAW_START, RAW_END, freq='15min')
     n = len(idx)
     rng = np.random.default_rng(0)
     w = pd.DataFrame({c: np.round(rng.uniform(1, 10, n), 4)
-                      for c in ('MT_001', 'MT_002', 'MT_003', 'MT_004')}, index=idx)
-    w.loc[idx < pd.Timestamp('2012-01-01 05:00'), 'MT_002'] = 0.0   # leading zeros into 2012
+                      for c in ('MT_001', 'MT_002', 'MT_003', 'MT_004', 'MT_005')},
+                     index=idx)
+    w.loc[idx < pd.Timestamp('2012-01-02 05:00'), 'MT_002'] = 0.0   # leading zeros into the window
     w.loc[idx >= pd.Timestamp('2012-01-02 00:15'), 'MT_003'] = 0.0  # dead on the last day
+    w.loc[idx <= pd.Timestamp('2012-01-01 00:00'), 'MT_005'] = 0.0  # first hour = 2012-01-01 00:00
     return w
 
 
@@ -94,9 +98,19 @@ class TestHourly:
 
     def test_select_drops_late_starters_and_dead_clients(self):
         h = E.select_clients(E.to_hourly(_raw_frame()), WIN_START, WIN_END)
-        assert list(h.columns) == ['MT_001', 'MT_004']
+        assert list(h.columns) == ['MT_001', 'MT_004', 'MT_005']
         assert h.index[0] == WIN_START and h.index[-1] == WIN_END
         assert len(h) == 48
+
+    @pytest.mark.parametrize('zero_days,kept', [(E.MAX_ZERO_DAYS, True),
+                                                (E.MAX_ZERO_DAYS + 1, False)])
+    def test_dead_meter_stretch(self, zero_days, kept):
+        idx = pd.date_range('2011-12-31', '2012-01-30 23:00', freq='h')
+        h = pd.DataFrame({'MT_001': 1.0, 'MT_002': 1.0}, index=idx)
+        h.loc[(idx >= '2012-01-10') & (idx < pd.Timestamp('2012-01-10')
+                                       + pd.Timedelta(days=zero_days)), 'MT_002'] = 0.0
+        out = E.select_clients(h, pd.Timestamp('2012-01-01'), pd.Timestamp('2012-01-30 23:00'))
+        assert ('MT_002' in out.columns) is kept and 'MT_001' in out.columns
 
 
 class TestCache:
@@ -113,7 +127,7 @@ class TestCache:
         d.mkdir()
         (d / E.TXT_NAME).write_text(_to_uci_text(_raw_frame()))
         w = E.hourly_wide(d, tmp_path / 'proc', start=WIN_START, end=WIN_END)
-        assert list(w.columns) == ['MT_001', 'MT_004']
+        assert list(w.columns) == ['MT_001', 'MT_004', 'MT_005']
 
 
 class TestClientDraw:
