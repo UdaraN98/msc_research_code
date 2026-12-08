@@ -250,8 +250,12 @@ Let $g > 1$ and let $e^\ast$ be an inference origin with offset
 $\delta \not\equiv 0 \pmod g$. Then every slot $h$ is paired at inference with a
 phase from a \emph{different} component than in training. Its prediction
 contains $c_{j'} - c_j$ for components $j \neq j'$, a quantity that the training
-loss never constrains. Its sign and size are set by initialisation, weight decay
-and the rest of the network, not by data.
+loss never constrains. Its sign and size are set by the optimisation path, not
+by data: the per-slot output biases start from a random initialisation, the
+adaptive (AdamW) preconditioner does not preserve the unconstrained directions,
+and the shared head co-adapts with the backbone. Weight decay ($10^{-4}$ at a
+learning rate of $10^{-3}$) pulls them towards zero only negligibly over ten
+epochs.
 \end{corollary}
 
 The corollary separates two things. Under aliasing the training data contain no
@@ -262,10 +266,16 @@ they are learned correctly.
 
 Proposition~\ref{prop:covariates} also makes a sharper, testable prediction.
 If the covariate effects under aliasing are not identified, then where training
-leaves them is decided by initialisation and optimisation, so their effect
-should vary from one random seed to another. With a coprime stride it should
-not vary.
-Section~\ref{sec:results} confirms both halves of this prediction on M5.
+leaves them is decided by the optimisation path, so their effect \emph{may}
+vary from one random seed to another; with a coprime stride it should not.
+Non-identification permits seed dependence but does not force it: an optimiser
+that keeps the free directions near a common value gives a stable, uninformative
+effect. The corollary's sharp prediction concerns the origin instead. At an
+\emph{on-phase} origin ($\delta \equiv 0$) every slot meets a phase from its own
+training component, so the forecast does not involve the free constants and the
+covariate effect must be seed-stable even at $g = P$.
+Section~\ref{sec:results} tests both: seed dependence is large for Mamba on M5
+and small for three other families on NN5; the on-phase control removes it.
 
 Two further empirical findings are consistent with this. On M5 at stride~7,
 covariates made the forecast worse for two of three seeds. In our synthetic study under partial aliasing they also made it
@@ -317,7 +327,10 @@ horizon 28. The design factors are:
         calendar covariates $\{$off, on$\}$;
   \item stride~8 ($P+1$, for comparison with~\citep{saleem2026phase});
   \item stride~14 ($g = 7$ with half the windows), plus cells at strides 5 and 7
-        matched in window count, to separate $g$ from data volume;
+        matched in window count and gradient steps, to separate $g$ from data
+        volume;
+  \item a phase-aligned control: stride~7 with the window grid anchored on the
+        series end, so the test forecast starts on a trained phase;
   \item remedy cells: random per-series window offsets, uniformly random
         windows, and stride~1;
   \item model families: Mamba~\citep{gu2023mamba}, S4D~\citep{gu2022s4d}, an
@@ -328,7 +341,11 @@ horizon 28. The design factors are:
 Models train for a fixed 10 epochs, on held-out validation, with seeds
 $\{42, 1, 7\}$. Two development origins (test windows 29 Feb -- 27 Mar and
 28 Mar -- 24 Apr 2016) are used throughout. The final window (25 Apr -- 22 May
-2016) stays sealed until the design is frozen.
+2016, the M5 public-leaderboard window) is held back from all stride-study
+decisions until the design is frozen; it was used in earlier work on this
+store, so it is reported as a previously seen window. The NN5 final origin has
+never been evaluated.
+\todo{Use the M5 private evaluation window (d\_1942--1969) as the final window if its labels can be obtained.}
 
 \paragraph{Electricity.} Hourly load of 100 Portuguese clients from the UCI
 data ($P = 24$, horizon 24 hours), with strides $\{24, 12, 8, 25, 23\}$, with
@@ -370,8 +387,8 @@ shift equals the predicted offset in 100\% of runs, at every period tested.
 Under partial aliasing the rotation is inexact (about 40\% of runs), as
 Proposition~\ref{prop:shortcut} anticipates.
 
-Covariates do not rescue aliasing. At $g = P$ they change relative RMSSE from
-0.357 to 0.390. Under partial aliasing they raise it from 0.165 to 0.284.
+Covariates do not rescue aliasing. At $g = P$ they raise relative RMSSE by 9\%,
+from 0.357 to 0.390. Under partial aliasing they raise it from 0.165 to 0.284.
 Only at $g = 1$ do they help, from 0.076 to 0.052.
 
 \subsection{M5: stride, covariates and seed dependence}
@@ -386,13 +403,14 @@ development origins.
 Cell & O1 & O2 & Fingerprint shift \\
 \midrule
 Stride 7, no covariates & 1.365, 1.381, 1.355 & 1.348, 1.353, 1.351 & $-2$ in every run \\
-Stride 7, covariates    & 1.633, 1.614, 1.291 & 1.574, 1.552, 1.289 & $-3, -2, +4$ / $-3, -2, -2$ \\
-Stride 5, no covariates & 0.828, 0.852, 0.844 & 0.817, 0.826, \todo{} & 0 \\
+Stride 7, covariates    & 1.633, 1.614, 1.291 & 1.574, 1.552, 1.289 & $-3, -2, -3$ / $-3, -2, -2$ \\
+Stride 5, no covariates & 0.828, 0.852, 0.844 & 0.817, 0.826, 0.810 & 0 \\
 Stride 5, covariates    & 0.570, 0.588, 0.589 & 0.585, 0.543, \todo{} & 0 \\
 \bottomrule
 \end{tabular}
 \caption{M5 CA\_1 WRMSSE for Mamba, by seed (42, 1, 7). The predicted offset at
-stride 7 is 2 days at both origins, observed as a fingerprint shift of $-2$.}
+stride 7 is 2 days at both origins, observed as a fingerprint shift of $-2$.
+Shifts are reported modulo 7 on $\{-3,\dots,3\}$.}
 \label{tab:m5-2x2}
 \end{table}
 
@@ -410,11 +428,62 @@ covariates changes WRMSSE by:
   \item $-0.064$ and $-0.062$ for seed 7.
 \end{itemize}
 Each of these is significant in its own direction, so the sign of the effect
-flips with the random seed. Seed 7's stride-7 covariate model is also rotated
-differently at O1 (shift $+4$). At stride 5 the same covariates lower WRMSSE by
+flips with the random seed. The covariate models are rotated by $-3$ or $-2$
+days, but the extra day does not track the harm: seed 1 is harmed at $-2$ and
+seed 7 helped at $-3$ (O1). At stride 5 the same covariates lower WRMSSE by
 $0.232$--$0.283$ on every pair, with no change of sign. This is the
 seed-dependence that Proposition~\ref{prop:covariates} predicts: an effect that
 is not identified under aliasing and is identified once the stride is coprime.
+
+\paragraph{Dispersion, with the seed as the unit.} O1 and O2 reuse the same
+seeds, so the independent units are the three seeds, not six pairs. Averaged
+over origins, the across-seed standard deviation of the covariate effect is
+0.171 at stride 7 and 0.015 at stride 5, a ratio of 11.6 (exact permutation
+$p = 0.05$, the smallest attainable with three seeds per arm). A seed's effect
+at O1 predicts its effect at O2 even though the two origins train on different
+data. Stride 7 without covariates is very stable (WRMSSE 1.348--1.381, shift
+$-2$ in every run), so the instability comes with the covariates, not from
+optimisation noise in general.
+
+\subsection{Phase-aligned control}
+\label{sec:aligned}
+
+The stride-7 penalty could be blamed on the anchoring choice rather than on
+aliasing itself. We therefore re-forecast every trained stride-7 model from a
+context trimmed by $\delta = 2$ days, so that it ends on the phase every
+training window ended on ($\delta \equiv 0$), with the same weights. All cells
+are scored on the first 26 test days, which the trimmed forecast still covers;
+the trim also costs two days of recency, which biases against the aligned model.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lcc}
+\toprule
+Effect ($\Delta$ WRMSSE) & Off-phase & On-phase (aligned) \\
+\midrule
+Covariates at stride 7: mean (across-seed SD) & $+0.14$ (0.145) & $-0.014$ (0.008) \\
+Stride 7 $-$ stride 5, no covariates & $\approx +0.5$ & $-0.25$ \\
+Stride 7 $-$ stride 5, covariates & $\approx +0.8$ & $\approx 0$ ($-0.04$ to $+0.01$) \\
+\bottomrule
+\end{tabular}
+\caption{Phase-aligned control on M5 (Mamba, O1 and O2, three seeds, first 26
+test days; the off-phase stride effects are the full-window values of
+Table~\ref{tab:m5-2x2}). Stride-7 WRMSSE drops from 1.34--1.58 to 0.51--0.58 with the same
+weights.}
+\label{tab:aligned}
+\end{table}
+
+Three results follow (Table~\ref{tab:aligned}). First, the whole stride-7
+penalty is an off-phase effect: on-phase, the positional model without
+covariates is \emph{better} than the stride-5 model without covariates, and
+with covariates the two strides tie. Aliasing does not make the model worse at
+the phase it was trained on; it makes forecasts from the other phases wrong.
+Second, the seed dependence of the covariate effect disappears on-phase
+(across-seed SD 0.145 to 0.008), exactly as Corollary~\ref{cor:covariates}
+predicts. Third, the practical risk is therefore a deployment one: a model whose
+immediate forecast is on-phase fails as soon as it is used from another
+weekday, for example when it is retrained weekly but forecasts daily, or
+backtested without retraining.
 
 \subsection{Mechanism: switching covariates off at inference}
 

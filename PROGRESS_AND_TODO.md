@@ -1,6 +1,6 @@
 # Progress, findings and to-do
 
-Last updated: **2026-12-08**, during the 15-day sprint (4–18 Dec 2026).
+Last updated: **2026-12-08 (evening, after external review)**, during the 15-day sprint (4–18 Dec 2026).
 
 Deliverables:
 - MSc thesis (due ≈ May 2027);
@@ -99,19 +99,28 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` to do
   NB: the theory explains why the sign of the covariate effect is not fixed by data, not why it is negative. The mechanism analysis must supply that.
 - [ ] **5 seeds on the headline M5 cells** (add seeds 3 and 11). GPU, after the queue below.
 
-### GPU queue (sequential; prioritised)
-1. [~] Batch A, seed 7.
-2. [ ] M5 fast families (MLP, LSTM, S4D):
-   - 2×2 + s8, 2 origins × 3 seeds;
-   - s14 and the count-matched cells for MLP only (cheapest).
-3. [ ] Electricity:
-   - MLP / LSTM / S4D, all 10 cells;
-   - Mamba s24 vs s25.
-4. [ ] Remedy cells (fast families first; Mamba on the headline remedy only).
-5. [ ] NN5: 2×2-equivalent cells (s7 vs coprime × covariates), fast families + Mamba.
-6. [ ] Transformer family on the M5 2×2 and electricity s24/s25.
-7. [ ] Seeds 3 and 11 on the M5 Mamba 2×2.
-8. [ ] **Freeze → unseal O3** for the headline cells and all baselines.
+### GPU queue (sequential; reordered after the 8 Dec review, see `REVIEW_RESPONSE.md`)
+1. [~] Batch A, seed 7 (last run: O2 s5_cov).
+2. [ ] Fast families (MLP, LSTM, S4D), M5 and NN5:
+   - phase-aligned control `s7a_{cov,nocov}` (`train.grid_anchor: end`);
+   - count- and step-matched `s5_cov_cm`, `s7_cov_cm`, `s5_nocov_cm`;
+   - stride 1 `s1_{cov,nocov}`;
+   - plus the M5 2×2 + s8 for these families.
+3. [ ] More seeds on the headline cells: fast families to 10 seeds; Mamba to 5 (add 3, 11).
+4. [ ] Electricity all-hour evaluation (the only real-data partial-aliasing test). If it slips, restrict partial-aliasing claims to synthetic data.
+5. [ ] Remaining remedy cells (random offset, uniform).
+6. [ ] **Freeze, then open the held-back window** (headline cells + baselines).
+7. [ ] PatchTST only if time remains.
+
+### New code / analysis from the review
+- [x] `scripts/aligned_control.py`: inference-only aligned control on the trained stride-7 Mamba models.
+- [x] `scripts/covariate_dispersion.py`: seed-level dispersion, SD ratio, permutation test.
+- [x] `train.grid_anchor: end` + `s7a` configs + tests; `stride_s5_nocov_cm`.
+- [x] `best_shift_mod7` in the run summary (shifts wrap mod 7).
+- [ ] **Phase-stratified detection test** (`predict_at` from P consecutive issue days, permutation null over residues), calibrated for size/power on synthetic data; audit N-BEATS and the clustered LSTM with it.
+- [ ] Optional ablation: zero-init the per-slot biases; does the M5 seed dependence shrink?
+- [ ] Look for M5 d_1942–1969 labels (MOFC site); otherwise report O3 as previously seen.
+- [ ] `refs.bib`: connectedness (Bose; Searle 1987; Weeks & Williams 1964; AKM 1999), verified.
 
 ### Writing
 - [x] Thesis Ch. 2 (background), Ch. 3 (framework), Ch. 4 (baselines and SSMs), Ch. 6 (reconciliation), Ch. 7 (reproducibility).
@@ -157,6 +166,23 @@ Use this claim: "calendar covariates do not repair stride aliasing; their effect
 To do:
 - confirm with the NN5 LSTM/S4D runs and the M5 fast families;
 - update the paper abstract and §3 wording.
+
+## 2c. Phase-aligned control and dispersion (8 Dec, after external review)
+
+- **Aligned control (M5 Mamba, same weights, first 26 test days).**
+  - On-phase stride-7 WRMSSE is 0.51–0.58 (vs 1.34–1.58 off-phase).
+  - Stride 7 − stride 5: −0.25 without covariates, ≈ 0 with them.
+  - Across-seed SD of the stride-7 covariate effect: 0.145 off-phase → 0.008 on-phase.
+  - **The stride penalty is entirely off-phase; Cor. 1's sharp prediction is confirmed.**
+- **Dispersion (seed = unit).**
+  - M5 Mamba: SD ratio 11.6 (perm. p = 0.05, the minimum).
+  - NN5 MLP/LSTM/S4D: ratio < 1.
+  - So seed dependence is permitted, not universal; the claims are reworded.
+- **Fixes:**
+  - O3 is the M5 *validation* window and previously seen;
+  - shift +4 ≡ −3;
+  - 0.357 → 0.390 is +9%;
+  - the DM disagreement is reframed via the per-level breakdown (item levels 6% apart, store total 2×).
 
 ## 3. Risks
 

@@ -1,8 +1,8 @@
 # Research summary: State space models for hierarchical retail forecasting, and stride aliasing
 
-*Self-contained summary of the project as of 8 December 2026. Numbers marked
-(prov.) are provisional: one M5 run and the sealed final-window runs are still
-outstanding.*
+*Self-contained summary of the project as of 8 December 2026 (updated after an
+external review the same evening). Numbers marked (prov.) are provisional: one
+M5 run and the held-back final-window runs are still outstanding.*
 
 ---
 
@@ -53,8 +53,11 @@ outstanding.*
   - O1: test window 29 Feb – 27 Mar 2016;
   - O2: test window 28 Mar – 24 Apr 2016.
 
-  The final window O3 (25 Apr – 22 May 2016, the M5 evaluation window) stays
-  sealed until the design freeze.
+  The final window O3 (25 Apr – 22 May 2016, d_1914–1941) is the M5
+  **public-leaderboard (validation)** window, not the private evaluation window
+  (d_1942–1969, whose labels are not in the Kaggle release). It is held back
+  from stride-study decisions, but the RQ1/RQ3 results were produced on it, so it
+  is a *previously seen* window. Only the NN5 final origin is truly unseen.
 - **Validation.** Training windows end before the validation window. Every
   experimental cell trains for a fixed 10 epochs. Early stopping was rejected
   because it confounded comparisons between cells.
@@ -65,10 +68,14 @@ outstanding.*
     blocks), so the point estimate always equals the reported difference.
   - Effects are pooled across (origin, seed) pairs with sign and Wilcoxon tests,
     and Holm-adjusted for multiple comparisons.
-  - The Diebold–Mariano test on bottom-level errors was dropped: it contradicted
-    the hierarchical metric.
+  - A Diebold–Mariano test on bottom-level errors disagrees with WRMSSE, and
+    the disagreement is itself a finding: item levels differ by only 6% between
+    stride 7 and stride 5 (RMSSE 0.837 vs 0.790), while the store total differs
+    2× (1.59 vs 0.82). Aliasing is mainly an aggregate-seasonality failure.
+    Per-level RMSSE is reported alongside WRMSSE.
 - **Phase fingerprint.** The circular shift of the aggregate forecast that best
-  correlates with the actuals. 0 means correctly phased.
+  correlates with the actuals, reported modulo 7 on {−3…3}. 0 means correctly
+  phased. (It has no null distribution yet; see the detection-test to-do.)
 - **Seeds.** 42, 1 and 7.
 
 ### Models
@@ -138,12 +145,24 @@ only the phases h + Φ.
   constrains.
 
 **Corollary.** An off-phase forecast depends on exactly those unconstrained
-constants. Under aliasing, the covariate effect is therefore set by
-initialisation and optimisation, not by data.
+constants. Under aliasing, the covariate effect is therefore set by the
+optimisation path (random initial output biases, AdamW's preconditioning,
+co-adaptation with the backbone), not by data. Weight decay (1e-4 at lr 1e-3)
+pulls them toward zero only negligibly.
 
-**Testable prediction.** Under aliasing, the covariate effect should vary across
-random seeds. With a coprime stride it should be stable. This was confirmed (see
-the M5 results below).
+**Testable predictions.**
+1. Under aliasing the covariate effect *may* vary across seeds; with a coprime
+   stride it should be stable. Non-identification permits this but does not
+   force it. Observed for Mamba on M5 (SD ratio 11.6); **not** observed for
+   MLP/LSTM/S4D on NN5 (ratio < 1, effect ≈ 0 and stable).
+2. **Sharp prediction:** from an *on-phase* origin (δ ≡ 0) the forecast does not
+   involve the free constants, so the covariate effect must be seed-stable even
+   at g = P. **Confirmed** by the phase-aligned control (SD 0.145 → 0.008).
+3. Connection to known theory: Prop. 2 is the classical connectedness result
+   for two-way additive (unbalanced) designs. Effects are estimable only within
+   connected components (Bose; Searle, *Linear Models for Unbalanced Data*;
+   Weeks & Williams 1964; cf. the AKM connected-set identification in labour
+   economics). To cite in the paper.
 
 ### Results: synthetic (MLP, fixed 3,000 gradient steps, 3 seeds)
 
@@ -156,7 +175,7 @@ Relative RMSSE at P = 24, no covariates:
 - **Rotation.** At g = P the rotation matches the prediction in **100%** of runs.
   Under partial aliasing it matches in about 40%.
 - **Covariates.**
-  - At g = P they leave error essentially unchanged (0.357 → 0.390).
+  - At g = P they make error 9% worse (0.357 → 0.390).
   - Under partial aliasing they make it worse (0.165 → 0.284).
   - At g = 1 they help (0.076 → 0.052).
 
@@ -165,7 +184,7 @@ Relative RMSSE at P = 24, no covariates:
 | Cell | O1 | O2 | Phase shift |
 |---|---|---|---|
 | Stride 7, no covariates | 1.365 / 1.381 / 1.355 | 1.348 / 1.353 / 1.351 | **−2 in every run** |
-| Stride 7, covariates | 1.633 / 1.614 / 1.291 | 1.574 / 1.552 / 1.289 | varies (−3, −2, +4) |
+| Stride 7, covariates | 1.633 / 1.614 / 1.291 | 1.574 / 1.552 / 1.289 | −3 / −2 / −3 and −3 / −2 / −2 (the logged "+4" is −3 mod 7) |
 | Stride 5, no covariates | 0.828 / 0.852 / 0.844 | 0.817 / 0.826 / (prov.) | 0 |
 | Stride 5, covariates | 0.570 / 0.588 / 0.589 | 0.585 / 0.543 / (prov.) | 0 |
 
@@ -184,6 +203,44 @@ Relative RMSSE at P = 24, no covariates:
   own direction.
 - **At stride 5 the effect is consistently beneficial.** This is exactly
   Proposition 2's prediction.
+
+### Phase-aligned control (new, 8 Dec; review point 2)
+
+Every trained stride-7 Mamba model was re-forecast with the **same weights** from
+a context trimmed by δ = 2 days, so it ends on the phase the training windows
+ended on. All cells are scored on the first 26 test days. The trim costs 2 days
+of recency, which biases against the aligned model.
+(`scripts/aligned_control.py`, `artifacts/stride_study/aligned_control.md`)
+
+| Effect (Δ WRMSSE) | Off-phase | On-phase |
+|---|---|---|
+| Covariates at stride 7: mean (across-seed SD) | +0.14 (0.145) | −0.014 (0.008) |
+| Stride 7 − stride 5, no covariates | ≈ +0.5 | **−0.25** |
+| Stride 7 − stride 5, covariates | ≈ +0.8 | ≈ 0 |
+
+- Stride-7 WRMSSE falls from 1.34–1.58 to 0.51–0.58 with the same weights.
+- **The whole stride penalty is off-phase.** On-phase, the positional stride-7
+  model beats the stride-5 model without covariates, and the two strides tie
+  with covariates. Aliasing does not make the model worse at its trained phase;
+  it makes forecasts from the other phases wrong.
+- **The seed dependence vanishes on-phase**, as Cor. 1 predicts.
+- Reframes the risk as a **deployment** risk: retrained weekly but forecasting
+  daily (6 of 7 origins off-phase), or backtests without retraining.
+
+### Dispersion with the seed as the unit (new, 8 Dec; review point 3)
+
+O1 and O2 reuse seeds, so the independent units are 3 seeds, not 6 pairs.
+(`scripts/covariate_dispersion.py`, `artifacts/stride_study/covariate_dispersion.md`)
+
+| Dataset / model | SD aliased | SD coprime | Ratio | Exact perm. p |
+|---|---|---|---|---|
+| M5 / Mamba | 0.171 | 0.015 | 11.6 | 0.05 (minimum attainable) |
+| NN5 / LSTM | 0.014 | 0.032 | 0.42 | 1.0 |
+| NN5 / MLP | 0.011 | 0.018 | 0.60 | 0.90 |
+| NN5 / S4D | 0.015 | 0.023 | 0.68 | 1.0 |
+
+A seed's effect at O1 predicts its effect at O2 (r ≈ 0.95–1.0) even though the
+origins train on different data, so the seed, not sampling noise, sets it.
 
 ### Mechanism (switching covariates off at inference, weights unchanged)
 
@@ -297,7 +354,7 @@ Development windows (WRMSSE):
 - Untracked outputs dirtying the provenance.
 
 **Safeguards:** one process per run, frozen per-commit checkouts, provenance
-manifests, loud failure on NaN, and a sealed final window. The test suite has
+manifests, loud failure on NaN, and a held-back final window. The test suite has
 612 tests.
 
 ---
@@ -307,13 +364,21 @@ manifests, loud failure on NaN, and a sealed final window. The test suite has
 **New (paper):**
 1. The positional shortcut / underspecification (Prop. 1).
 2. Exact rotation and its anchoring dependence.
-3. **The covariate effect is not identified under aliasing (Prop. 2), confirmed
-   by seed-dependent sign flips on M5. With a coprime stride it is consistently
-   beneficial. Covariates never repair aliasing (NN5, 3 families).** This is the
-   headline.
-4. The mechanism split: inference path vs training path.
-5. Prevalence evidence.
-6. A detection tool (`scripts/audit_phase.py`).
+3. **The stride penalty is entirely off-phase** (phase-aligned control): with the
+   same weights, an on-phase stride-7 model is as good as or better than a
+   coprime one. Aliasing is a *deployment-phase* failure, not a worse model.
+4. **The covariate effect is not identified under aliasing (Prop. 2).** From an
+   on-phase origin it is seed-stable (SD 0.008); off-phase it is not (SD 0.145,
+   sign flips across seeds for Mamba on M5). With a coprime stride it is
+   consistently beneficial. Covariates never repair aliasing (M5 + NN5, 4
+   families). This is the headline. Prop. 2 is to be presented as an instance
+   of the classical connectedness theorem for two-way additive designs.
+5. The mechanism split: inference path vs training path.
+6. Aliasing is mainly an aggregate-seasonality failure (per-level breakdown);
+   this explains why bottom-level tests miss it.
+7. Prevalence evidence.
+8. A detection tool (`scripts/audit_phase.py`). To become a proper test: a
+   phase-stratified backtest with calibrated size and power (to do).
 
 **Not ours:**
 - the gcd phase-support arithmetic;
@@ -334,21 +399,36 @@ manifests, loud failure on NaN, and a sealed final window. The test suite has
   - Thesis chapters 2–7 are drafted (LaTeX, about 47 pages). Chapters 1, 8 and 9
     come after the freeze.
   - The paper has an abstract, theory with proofs, design, and partial results.
-- **Experiments still to run** (GPU queue, about 4–5 days):
-  1. M5 fast families (MLP/LSTM/S4D) on the 2×2, stride 8, stride 14 and the
-     count-matched cells;
-  2. Electricity: all-hour evaluation, to test partial aliasing on real data;
-  3. Remedy comparison: random window offsets, uniform random windows, stride 1;
-  4. PatchTST on M5 and electricity;
-  5. Seeds 3 and 11 on the M5 headline cells;
-  6. Unseal O3 for the headline cells and baselines.
+- **Experiments still to run** (reordered after the 8 Dec review):
+  1. Phase-aligned control at training time (`grid_anchor: end`, cells
+     `s7a_*`), count- and step-matched cells (incl. new `s5_nocov_cm`), and
+     stride 1, on the fast families (M5 + NN5).
+  2. More seeds on the headline cells: fast families to 10, Mamba to 5.
+  3. Electricity all-hour evaluation (the only real-data test of partial
+     aliasing; if it slips, restrict partial-aliasing claims to synthetic).
+  4. Phase-stratified detection test (code + synthetic size/power calibration),
+     and an audit of N-BEATS and the clustered LSTM with it.
+  5. Unseal the held-back window last.
+  6. PatchTST only if time remains.
+- **Open item:** the M5 private evaluation labels (d_1942–1969) are not in the
+  Kaggle/Zenodo release. Check the MOFC site; if unavailable, report O3 as a
+  previously seen window and rely on NN5's unseen final origin.
 - **Risks.**
-  - Partial aliasing on real data is not yet shown (electricity pending).
+  - Partial aliasing on real data is not yet shown (electricity pending). On
+    daily data with P = 7 (prime), partial aliasing cannot occur.
+  - With n = 3 seeds, the minimum exact p is 0.05 (permutation) or 0.25
+    (two-sided sign test on seeds); more seeds are needed.
+  - Seed dependence is not universal (NN5 fast families); the robust claims are
+    the on-phase/off-phase contrast and "covariates never repair aliasing".
   - Saleem et al. list deep models as their future work. Our SSM and
     identifiability angles are the differentiators.
   - One M5 store.
 - **Venue.**
-  - First choice: IJF.
+  - First choice: IJF. Narrow the paper: Props 1–2, M5 + NN5, aligned control,
+    prevalence, detection test, and the reconciliation artefact as a motivating
+    example. RQ1 parity, PatchTST and the full RQ3 study go to the thesis.
+  - Post an arXiv preprint before submission (priority vs Saleem et al.'s
+    stated future work). This is the user's decision.
   - If a CS/AI Q1 category is required: *Neural Networks* or DMKD.
   - Avoid EAAI.
   - Realistic submission: January–February 2027.

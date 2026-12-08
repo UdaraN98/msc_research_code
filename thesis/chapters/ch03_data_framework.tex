@@ -12,7 +12,7 @@ harness shared by the remaining chapters. Three choices made here shape how
 every later result should be read:
 \begin{itemize}[noitemsep]
   \item the study is confined to a single store;
-  \item design decisions are taken on earlier \emph{development} windows, and the final test window is kept sealed;
+  \item design decisions are taken on earlier \emph{development} windows, and the final test window is held back;
   \item significance is tested on the evaluation metric itself.
 \end{itemize}
 
@@ -99,7 +99,7 @@ hour: a 24-way hour-of-day one-hot and a 7-way day-of-week one-hot.
 \section{Evaluation design}
 \label{sec:evaluation-design}
 
-\subsection{Rolling origins and a sealed final window}
+\subsection{Rolling origins and a held-back final window}
 
 Early in this project every model was scored on a single 28-day window, the
 last one in the data. The weekly-phase defect of Chapter~5 was then discovered
@@ -109,8 +109,11 @@ effect been selected on the test set.
 To separate design from evaluation, the later experiments use three
 non-overlapping forecast origins (Table~\ref{tab:origins}). Two
 \emph{development} origins, O1 and O2, are used for every design decision. The
-final window, O3, is kept sealed: the batch runner refuses to evaluate on it
-without an explicit override, so it is opened once, after the design is frozen.
+final window, O3, is held back: the batch runner refuses to evaluate on it
+without an explicit override, so the stride study opens it once, after the
+design is frozen. Because O3 was already used before this design existed, it is
+a held-back window rather than a pristine one; the NN5 final origin is the only
+window in this thesis that no experiment has seen.
 
 \begin{table}[H]
 \centering
@@ -121,12 +124,16 @@ Origin & Training data ends & Validation window & Test window \\
 \midrule
 O1 (development) & 31 Jan 2016 & 1--28 Feb 2016  & 29 Feb -- 27 Mar 2016 \\
 O2 (development) & 28 Feb 2016 & 29 Feb -- 27 Mar 2016 & 28 Mar -- 24 Apr 2016 \\
-O3 (final, sealed) & 27 Mar 2016 & 28 Mar -- 24 Apr 2016 & 25 Apr -- 22 May 2016 \\
+O3 (final; previously seen) & 27 Mar 2016 & 28 Mar -- 24 Apr 2016 & 25 Apr -- 22 May 2016 \\
 \bottomrule
 \end{tabular}
 \caption{M5 rolling origins (days d\_1858--1885, d\_1886--1913 and
-d\_1914--1941). O3 is the original competition evaluation window and the only
-window used by the experiments of Chapters~4 and~6.}
+d\_1914--1941). O3 is the M5 public-leaderboard (validation) window, not the
+private evaluation window d\_1942--1969, whose labels are not in the Kaggle
+release. It is the window used by the experiments of Chapters~4 and~6, which
+predate the rolling-origin design, so it is a previously seen window: it is
+held back from the stride-study design decisions, but it is not a pristine test
+set.}
 \label{tab:origins}
 \end{table}
 
@@ -218,7 +225,13 @@ Diebold--Mariano test~\citep{diebold1995comparing} on bottom-level squared
 errors pooled across series. That test sees none of the eleven aggregate
 levels that make up three quarters of WRMSSE. Chapter~\ref{ch:reconciliation}
 documents cases where it called a method significantly better while the method
-was significantly worse on the reported metric. Its long-run variance estimate,
+was significantly worse on the reported metric. The disagreement is informative
+rather than a nuisance: bottom-level CA\_1 items are intermittent, so their
+squared errors are dominated by noise, while a phase error sits in the
+aggregates. In the stride study the item levels (10--12) differ by only 6\%
+between stride 7 and stride 5 (RMSSE 0.837 vs 0.790), while the store total
+differs by a factor of two (1.59 vs 0.82). Per-level RMSSE is therefore
+reported alongside WRMSSE throughout. Its long-run variance estimate,
 with 27 lags running across series boundaries, also has no clear meaning.
 
 % ─────────────────────────────────────────────────────────────────────────────

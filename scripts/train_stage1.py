@@ -246,6 +246,9 @@ def main():
                'val_curve': [round(v, 6) for v in m.val_curve_],
                'train_minutes': round(mins, 2),
                'corr_shift0': round(c0, 4), 'best_shift': kb,
+               # kb scans -6..6 over a 28-day window, so +4 and -3 are the same
+               # weekly rotation; report it on {-3..3} too (review, 8 Dec).
+               'best_shift_mod7': ((kb + 3) % 7) - 3,
                'corr_best': round(cb, 4)},
               open(summary_path, 'w'), indent=2)
     log.info(f'Summary → {summary_path}')

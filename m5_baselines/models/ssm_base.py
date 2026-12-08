@@ -158,6 +158,21 @@ class SSMGlobalBase(BaseModel):
             raise ValueError(f'train.sampling must be one of {SAMPLING_MODES}, '
                              f'got {self.sampling!r}')
 
+        # ── Grid anchor (phase-aligned control; default 'start') ─────────────
+        # start : grid starts 0, s, 2s, ...  (historical, bit-identical).
+        # end   : the grid is anchored on the LAST valid start (Darts-style),
+        #         starts (n_valid-1) mod s, ..., n_valid-1.  The last training
+        #         context then ends 2H steps before the forecast context
+        #         (H for the val window, H for the target), so with 2H = 0
+        #         mod s the test forecast is on a trained phase (delta = 0):
+        #         the aligned control for Prop. 1 / Cor. 1.  Grid sampling only.
+        self.grid_anchor = str(train_cfg.get('grid_anchor', 'start') or 'start')
+        if self.grid_anchor not in ('start', 'end'):
+            raise ValueError(f"train.grid_anchor must be 'start' or 'end', "
+                             f'got {self.grid_anchor!r}')
+        if self.grid_anchor == 'end' and self.sampling != 'grid':
+            raise ValueError("train.grid_anchor='end' needs train.sampling='grid'")
+
         # ── Early stopping on val loss (default off) ──────────────────────────
         # Stage-1 only (ignored when _train_loop runs extra fine-tuning epochs).
         # Restores the best-val weights at the end.  Only meaningful together
@@ -300,7 +315,8 @@ class SSMGlobalBase(BaseModel):
         without replacement from 0..n_valid-1, sorted.
         """
         n_valid = n_days - SEQ_LEN - self.horizon + 1
-        grid = range(0, max(n_valid, 0), self.stride)
+        first = (n_valid - 1) % self.stride if (self.grid_anchor == 'end' and n_valid > 0) else 0
+        grid = range(first, max(n_valid, 0), self.stride)
         if self.sampling == 'grid' or n_valid <= 0:
             return grid
         if self.sampling == 'random_offset':
