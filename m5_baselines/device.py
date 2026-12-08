@@ -32,7 +32,7 @@ def forced_device() -> 'str | None':
     if not name:
         return None
     if name not in _DEVICES:
-        raise ValueError(f'{DEVICE_ENV} must be one of {_DEVICES}, got {name!r}')
+        raise ValueError(f'{DEVICE_ENV}={name!r}; expected one of {_DEVICES}')
     # Refuse rather than silently fall back to another device.
     if name == 'cuda' and not torch.cuda.is_available():
         raise RuntimeError(f'{DEVICE_ENV}=cuda but CUDA is not available')
