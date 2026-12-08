@@ -1,0 +1,43 @@
+# Stride study, NN5 (daily ATM withdrawals, period P = 7) — stride 8, covariates cov.
+#
+# Stride 8 = P+1, coprime with 7: contexts end on all 7 weekdays.
+# NN5 counterpart of configs/stride_*.yaml (M5) and configs/elec_stride_*.yaml
+# (electricity): the same fixed 10-epoch budget for every family on a
+# genuinely held-out val window, no early stopping (see
+# configs/stride_s5_cov.yaml for why it was dropped).
+# Horizon 28 days (= M5); SEQ_LEN stays 56 (m5_baselines/models/ssm_base.py).
+# Run per origin/seed:
+#   .venv/bin/python scripts/train_nn5.py --model lstm_global \
+#       --config configs/nn5_stride_s8_cov.yaml --origin O1 --seed 42 \
+#       --artifacts-dir artifacts/stride/nn5/lstm_global/O1/s8_cov/seed_42
+# or the batch: DATASET=nn5 MODEL=lstm_global ./scripts/run_stride_study.sh
+# Every family runs all 8 nn5_stride_* cells (NN5 is small: 111 series).
+# Evaluation: trained once, then forecasts issued from all 7 days of the test
+# week and scored per issue day (scripts/train_nn5.py).
+forecast:
+  horizon: 28
+train:
+  autocast: false
+  compile:  false
+  stride:   8
+  holdout_val: true
+  early_stopping:
+    enabled: false
+models:
+  # Same fixed budget for every family (scripts/train_nn5.py --model).
+  mamba_global:
+    epochs: 10
+  s4_global:
+    epochs: 10
+  lstm_global:
+    epochs: 10
+  mlp_global:
+    epochs: 10
+  # PatchTST-style family (being added separately); inert until it exists.
+  patchtst_global:
+    epochs: 10
+future_covariates:
+  enabled: true
+  builder: daily        # day-of-week one-hot (7) + month sin/cos (2) = 9 dims
+inference:
+  phase_aligned: false

@@ -44,6 +44,13 @@
 # day (issue-hour evaluation, scripts/train_electricity.py); test days are the
 # Tuesdays 2014-11-18 / 11-25 / 12-02 (O1 / O2 / O3).
 #
+# DATASET=nn5: NN5 daily ATM withdrawals (P = 7), scripts/train_nn5.py, configs
+# configs/nn5_stride_<cell>.yaml, default cells s{7,5,8,14}_{nocov,cov}, output
+# ${ART}/nn5/${MODEL}/${O}/${C}/seed_${SEED} for every model.  Each run issues
+# 28-day forecasts from all 7 days of the test week (Mondays 1997-11-03 /
+# 1998-01-19 / 1998-02-23 for O1 / O2 / O3).  Needs data/raw/nn5 (Zenodo
+# 4656117).  M5_DEVICE=cpu keeps a batch off the GPU (m5_baselines/device.py).
+#
 # The final origin O3 is sealed until the freeze: it is NOT in the default
 # ORIGINS, and running it requires UNSEAL_O3=1.
 #
@@ -73,7 +80,11 @@ case "$DATASET" in
                DEFAULT_CELLS="s7_nocov s7_cov s5_nocov s5_cov" ;;
   electricity) ENTRY=scripts/train_electricity.py; CFG_PREFIX=elec_stride_; METRIC=mean_rmsse
                DEFAULT_CELLS="s24_nocov s24_cov s12_nocov s12_cov s8_nocov s8_cov s25_nocov s25_cov s23_nocov s23_cov" ;;
-  *) echo "REFUSING: unknown DATASET=${DATASET} (m5|electricity)" >&2; exit 1 ;;
+  # NN5 daily ATM withdrawals (P = 7, H = 28, 7 issue days per test week):
+  # every family runs all 8 cells; output ${ART}/nn5/${MODEL}/...
+  nn5)         ENTRY=scripts/train_nn5.py;         CFG_PREFIX=nn5_stride_;  METRIC=mean_rmsse
+               DEFAULT_CELLS="s7_nocov s7_cov s5_nocov s5_cov s8_nocov s8_cov s14_nocov s14_cov" ;;
+  *) echo "REFUSING: unknown DATASET=${DATASET} (m5|electricity|nn5)" >&2; exit 1 ;;
 esac
 CELLS=${CELLS:-$DEFAULT_CELLS}
 MODEL=${MODEL:-mamba_global}
@@ -93,6 +104,7 @@ if [ -z "${STRIDE_FROZEN:-}" ]; then
   esac
   # Electricity: its own subtree for every model (the M5 layout above is untouched).
   [ "$DATASET" = electricity ] && ROOT="${ART}/electricity/${MODEL}"
+  [ "$DATASET" = nn5 ] && ROOT="${ART}/nn5/${MODEL}"
   LOG=${LOG:-${ROOT}/stride_study.log}
   case "$LOG" in /*) ;; *) LOG="${MAIN}/${LOG}" ;; esac
   mkdir -p "$ROOT"
@@ -112,6 +124,9 @@ if [ -z "${STRIDE_FROZEN:-}" ]; then
   if [ "$DATASET" = electricity ] && [ ! -e "data/raw/electricity" ]; then
     say "REFUSING: data/raw/electricity is missing (see m5_baselines/data/electricity.py)"; exit 1
   fi
+  if [ "$DATASET" = nn5 ] && [ ! -e "data/raw/nn5" ]; then
+    say "REFUSING: data/raw/nn5 is missing (see m5_baselines/data/nn5.py)"; exit 1
+  fi
 
   local SHA WT; SHA=$(git rev-parse HEAD); WT="${MAIN}/.worktrees/${SHA:0:12}"
   if [ ! -d "$WT" ]; then
@@ -125,6 +140,7 @@ if [ -z "${STRIDE_FROZEN:-}" ]; then
   if [ "$DATASET" = electricity ]; then
     ln -sfn "${MAIN}/data/raw/electricity" "${WT}/data/raw/electricity"
   fi
+  [ "$DATASET" = nn5 ] && ln -sfn "${MAIN}/data/raw/nn5" "${WT}/data/raw/nn5"
   # One batch per output tree. mkdir is atomic; the frozen runner removes the
   # lock on exit.  A stale lock (crash) is removed by hand after checking.
   if ! mkdir "${ROOT}/.lock" 2>/dev/null; then
