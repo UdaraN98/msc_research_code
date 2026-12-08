@@ -40,7 +40,7 @@ F4 in numbers:
 
 **Mechanism (`artifacts/mechanism/covariate_mechanism.md`).** Covariates were switched off at inference on the trained M5 models.
 - **Stride 5:** WRMSSE rises by +0.35, so the covariates carry the season (correlation 0.92–0.94 with the missing pattern).
-- **Stride 7:** WRMSSE improves by 0.09 in 4/4 runs, which is only ~38% of the +0.23 gap. The calendar term moves the weekday profile but is uncorrelated with the error.
+- **Stride 7 (6 runs, incl. seed 7):** zeroing moves every run toward the no-covariate model; it improves the 4 harmed runs (10–52% of the gap) and worsens seed 7's 2 helped runs. Earlier: 0.09 in 4/4 runs, ~38% of the +0.23 gap. The calendar term moves the weekday profile but is uncorrelated with the error.
 - The other ~62% of the harm comes from training with unidentified covariates, which yields a worse backbone.
 - The seed-42 −3 shift is caused by the calendar term (zeroed or flat covariates give −2).
 

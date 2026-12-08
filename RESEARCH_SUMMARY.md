@@ -259,16 +259,17 @@ origins train on different data, so the seed, not sampling noise, sets it.
 ### Mechanism (switching covariates off at inference, weights unchanged)
 
 - **Stride 5.**
-  - Switching them off costs +0.35 WRMSSE (3/3 runs).
+  - Switching them off costs +0.33 to +0.40 WRMSSE (6/6 runs).
   - The covariate term tracks the weekly pattern the backbone leaves out
-    (correlation 0.92–0.94).
+    (correlation 0.92–0.96).
   - So the covariates carry the season.
 - **Stride 7.**
-  - Switching them off improves 4/4 runs, but recovers only about 38% of the
-    harm.
-  - The covariate term moves the weekday profile but is uncorrelated with the
-    error (|r| ≤ 0.12).
-  - The remaining ~62% of the harm arises during training.
+  - Switching them off moves every run toward the no-covariate model: it
+    improves the 4 runs where covariates hurt (seeds 42, 1; 10–52% of the gap)
+    and worsens the 2 where they helped (seed 7).
+  - The calendar term is uncorrelated with the error where covariates hurt
+    (|r| ≤ 0.12) and weakly aligned where they helped (r = 0.31–0.36).
+  - Most of the effect, in either direction, arises during training.
 
 ### Results: NN5 (mean RMSSE, 2 origins × 3 seeds)
 

@@ -254,14 +254,17 @@ pair. This is the seed dependence the identifiability argument predicts:
 \paragraph{Mechanism.} Switching the covariate input off at inference, with all
 weights unchanged, separates two routes of influence.
 \begin{itemize}[noitemsep]
-  \item \textbf{At stride 5,} switching them off costs $+0.35$ WRMSSE. The
-        covariate term tracks the weekly pattern the backbone leaves out
-        (correlation 0.92--0.94), so the covariates carry the season.
-  \item \textbf{At stride 7,} switching them off improves each run tested, but
-        recovers only about 38\% of the damage. The covariate term moves the
-        forecast's weekday profile in a way unrelated to its errors. The rest of
-        the damage arises in training, where the backbone is fitted together with
-        unidentified covariate weights.
+  \item \textbf{At stride 5,} switching them off costs $0.33$ to $0.40$ WRMSSE
+        in all six runs. The calendar term tracks the weekly pattern the
+        backbone leaves out (correlation 0.92--0.96), so the covariates carry
+        the season.
+  \item \textbf{At stride 7,} switching them off moves every model towards the
+        one trained without covariates: WRMSSE falls where covariates had hurt
+        (seeds 42 and 1, by 10--52\% of the gap) and rises where they had
+        helped (seed 7). The calendar term is unrelated to the errors where
+        covariates hurt and weakly aligned with them where they helped. Most of
+        the effect, in either direction, arises in training, where the backbone
+        is fitted together with unidentified covariate weights.
 \end{itemize}
 
 \section{Phase-aligned control}

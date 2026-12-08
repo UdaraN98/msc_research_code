@@ -523,17 +523,19 @@ backtested without retraining.
 For each trained covariate model we repeat inference with the covariate input
 switched off, keeping all weights fixed.
 \begin{itemize}[noitemsep]
-  \item \textbf{Stride 5.} Switching covariates off raises WRMSSE by $+0.35$
-        (3 of 3 runs). The covariate term follows the weekly pattern the
-        backbone leaves out (correlation 0.92--0.94).
-  \item \textbf{Stride 7.} Switching covariates off lowers WRMSSE in 4 of 4
-        runs, but by only about 38\% of the gap to the model trained without
-        covariates. The covariate term moves the forecast's weekday profile but
-        is unrelated to its errors ($|r| \le 0.12$). The rest of the harm arises
-        in training, in a backbone fitted alongside unidentified covariate
-        weights.
+  \item \textbf{Stride 5.} Switching covariates off raises WRMSSE by $0.33$ to
+        $0.40$ (6 of 6 runs). The calendar term follows the weekly pattern the
+        backbone leaves out (correlation 0.92--0.96): the covariates carry the
+        season.
+  \item \textbf{Stride 7.} Switching covariates off moves every model towards
+        the model trained without them. Where covariates had hurt (seeds 42
+        and 1) WRMSSE falls, by 10--52\% of the gap; where they had helped
+        (seed 7) it rises, by about a third of the benefit. The calendar term is
+        unrelated to the errors where covariates hurt ($|r| \le 0.12$) and
+        weakly aligned with them where they helped ($r = 0.31$--$0.36$). Most of
+        the covariate effect, in either direction, therefore sits in the
+        backbone, which is trained alongside unidentified covariate weights.
 \end{itemize}
-\todo{Rerun with seed 7.}
 
 \subsection{NN5: three further model families}
 
