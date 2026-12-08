@@ -81,3 +81,26 @@ class TestTryCompile:
         assert calls['n'] == 2, 'should have tried inductor then aot_eager'
         with torch.no_grad():
             assert out(torch.randn(2, 4)).shape == (2, 3)
+
+
+class TestForcedDevice:
+    """$M5_DEVICE overrides the cuda > mps > cpu choice; unset changes nothing."""
+
+    def test_env_forces_cpu(self, monkeypatch):
+        from m5_baselines import device
+        monkeypatch.setenv('M5_DEVICE', 'cpu')
+        assert device.setup_device().type == 'cpu'
+
+    def test_unset_keeps_default_order(self, monkeypatch):
+        from m5_baselines import device
+        monkeypatch.delenv('M5_DEVICE', raising=False)
+        want = ('cuda' if torch.cuda.is_available()
+                else 'mps' if torch.backends.mps.is_available() else 'cpu')
+        assert device.setup_device().type == want
+
+    def test_unknown_value_is_loud(self, monkeypatch):
+        import pytest
+        from m5_baselines import device
+        monkeypatch.setenv('M5_DEVICE', 'tpu')
+        with pytest.raises(ValueError, match='M5_DEVICE'):
+            device.setup_device()

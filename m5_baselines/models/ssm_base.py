@@ -20,7 +20,7 @@ from torch.utils.data import DataLoader, TensorDataset
 from abc import abstractmethod
 from .base import BaseModel
 from ..losses import tweedie_nll
-from ..device import setup_device, autocast_ctx, try_compile
+from ..device import setup_device, autocast_ctx, try_compile, forced_device
 from .future_covariates import FutureCovariates, FUTURE_COV_DIM, get_builder
 
 logger = logging.getLogger(__name__)
@@ -70,7 +70,9 @@ def set_seed(seed: int):
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
-    if torch.backends.mps.is_available():
+    # Skip the MPS generator when $M5_DEVICE forces another device, so a
+    # CPU-only job never initialises the GPU.
+    if torch.backends.mps.is_available() and forced_device() in (None, 'mps'):
         torch.mps.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)

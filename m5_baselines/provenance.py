@@ -63,7 +63,8 @@ def library_versions() -> dict:
             out[mod] = 'absent'
     try:
         import torch
-        out['torch_backend'] = ('cuda' if torch.cuda.is_available()
+        from .device import forced_device
+        out['torch_backend'] = forced_device() or ('cuda' if torch.cuda.is_available()
                                 else 'mps' if torch.backends.mps.is_available()
                                 else 'cpu')
     except Exception:
