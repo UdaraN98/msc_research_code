@@ -78,7 +78,13 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` to do
   - configs and tests. *(coding agent)*
 - [~] **Transformer family:** a PatchTST-style direct multi-step model in the shared framework, with the covariate head. *(coding agent)*
 - [~] **Third real dataset, NN5:** daily cash withdrawals, P = 7, 111 series, outside retail and electricity. *(coding agent)*
-- [~] **Prevalence check:** published code, configs and papers that train deep forecasters with an aliased stride. *(research agent)*
+- [x] **Prevalence check:** `research_notes/Stride aliasing prevalence/prevalence.md`.
+  - 12 verified aliased training instances (g = 7, 12 or 24); 8 of them in energy/electricity.
+  - Others: DeepAR-PyTorch `stride_size=24`, which spread into AST and an M5 port; Favorita Kaggle kernels with Wednesday-only origins; Cheng et al. 2026; BuildingsBench fine-tuning; epftoolbox.
+  - Tools that make it easy: neuralforecast Auto*, Vertex AI stride-7 advice, Time-MoE non-overlapping default.
+  - Evaluation origins spaced by the period are common too (GIFT-Eval, Moirai).
+  - Caveats: Nicola et al. is unverified (needs the PDF); Yang & Kim is zero-shot (not training); some cases align training with deployment phase on purpose (day-ahead); BuildingsBench randomises its offset and Darts warns of bias.
+  - Wording: say "rarely discussed and usually undocumented", not "unrecognised".
 - [x] **Formal propositions:** written in `paper/main.tex` §3.
   - Prop. 1: underspecification under full aliasing (positional vs phase-reading forecasters).
   - Prop. 2: identifiability of covariate effects. The slot × phase graph has g components; effects are identified only if g = 1.
