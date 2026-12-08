@@ -116,7 +116,9 @@ def test_entry_scripts_accept_the_family():
     sys.path.insert(0, str(ROOT / 'scripts'))
     import train_stage1
     assert train_stage1.MODELS['patchtst_global'] is PatchTSTGlobalModel
-    src = (ROOT / 'scripts' / 'train_electricity.py').read_text()
+    # Electricity and NN5 share scripts/issue_study.py, which must use the
+    # same registry as M5.
+    src = (ROOT / 'scripts' / 'issue_study.py').read_text()
     assert 'from train_stage1 import MODELS' in src      # same registry
 
 
