@@ -21,6 +21,7 @@
 \theoremstyle{remark}
 \newtheorem{remark}{Remark}
 \newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
+\newcommand{\code}[1]{\texttt{#1}}
 \DeclareMathOperator{\lcm}{lcm}
 
 \title{Stride Aliasing in State Space Forecasters:\\ A Positional Shortcut, a
@@ -260,8 +261,29 @@ proposition explains why the sign is not pinned down by data. It does not
 predict that the sign is negative. That the effect is consistently harmful in
 our experiments is an empirical finding, which Section~\ref{sec:results}
 examines by switching the covariate head off at inference.
-\todo{Insert the mechanism analysis: WRMSSE with the covariate head zeroed at
-inference, per-slot head contributions by weekday.}
+Switching the covariate input off at inference, on the trained M5 models,
+separates the two routes by which covariates act
+(\code{artifacts/mechanism/covariate\_mechanism.md}; seeds 42 and 1, both
+development origins \todo{update with seed 7}).
+
+\emph{At stride~5}, removing the calendar input costs $+0.35$ WRMSSE in every
+run. The covariate term tracks the weekly pattern that the backbone leaves out
+(correlation 0.92--0.94), so the covariates carry the season, as intended.
+
+\emph{At stride~7}, removing the calendar input \emph{improves} every run, but by
+only $0.09$ on average. That is about 38\% of the $+0.23$ by which these models
+trail their covariate-free counterparts. The covariate term moves the
+store-level weekday profile substantially (by 1{,}300--1{,}700 units), yet it is
+uncorrelated with what the forecast is missing ($|r| \le 0.12$). This is the
+behaviour Corollary~\ref{cor:covariates} predicts: an off-phase forecast driven
+by effects the training data never constrained. In one seed the same term also
+shifted the forecast's phase from $-2$ to $-3$.
+
+The remaining 62\% of the damage is done during training. A network trained with
+unidentified covariate weights reaches a different, worse backbone than one
+trained without them, even once the covariate input is removed. The identifiability
+argument explains the first route. The second is an empirical finding that the
+theory above does not cover.
 
 % ═════════════════════════════════════════════════════════════════════════════
 \section{Experimental design}

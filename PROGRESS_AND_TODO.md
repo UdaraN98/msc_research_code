@@ -38,6 +38,12 @@ F4 in numbers:
 | Covariates at stride 5 (better) | **−0.252** (≈ −30%) | −0.264 to −0.232 | 3/3 significant |
 | Interaction | +0.494 | | 3/3 significant |
 
+**Mechanism (`artifacts/mechanism/covariate_mechanism.md`).** Covariates were switched off at inference on the trained M5 models.
+- **Stride 5:** WRMSSE rises by +0.35, so the covariates carry the season (correlation 0.92–0.94 with the missing pattern).
+- **Stride 7:** WRMSSE improves by 0.09 in 4/4 runs, which is only ~38% of the +0.23 gap. The calendar term moves the weekday profile but is uncorrelated with the error.
+- The other ~62% of the harm comes from training with unidentified covariates, which yields a worse backbone.
+- The seed-42 −3 shift is caused by the calendar term (zeroed or flat covariates give −2).
+
 **Retracted:** the "mixed phase" shift of −3 for stride 7 + covariates. It appeared for seed 42 only; seed 1 shows −2.
 
 **Not ours:** the P/gcd(s, P) phase-support arithmetic and the coprime-stride fix (Saleem et al., *Forecasting* 8(6):124, 3 Dec 2026).
@@ -71,13 +77,13 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` to do
 - [~] Batch C: clustered LSTM baseline. 5/6 done.
 
 ### Q1-strengthening additions
-- [~] **Mechanism, part 1:** zero the covariates at inference for trained s7_cov / s5_cov models; per-output-slot and weekday error analysis. No retraining. *(coding agent)*
-- [~] **Remedy comparison:**
+- [x] **Mechanism, part 1:** zero the covariates at inference for trained s7_cov / s5_cov models; per-output-slot and weekday error analysis. No retraining. *(coding agent)*
+- [x] (code) **Remedy comparison:**
   - training-window sampling modes: random per-series offset, uniformly random windows (GluonTS-style);
   - stride 1, coprime stride, covariates;
   - configs and tests. *(coding agent)*
-- [~] **Transformer family:** a PatchTST-style direct multi-step model in the shared framework, with the covariate head. *(coding agent)*
-- [~] **Third real dataset, NN5:** daily cash withdrawals, P = 7, 111 series, outside retail and electricity. *(coding agent)*
+- [x] (code) **Transformer family:** a PatchTST-style direct multi-step model in the shared framework, with the covariate head. *(coding agent)*
+- [x] (code) **Third real dataset, NN5:** daily cash withdrawals, P = 7, 111 series, outside retail and electricity. *(coding agent)*
 - [x] **Prevalence check:** `research_notes/Stride aliasing prevalence/prevalence.md`.
   - 12 verified aliased training instances (g = 7, 12 or 24); 8 of them in energy/electricity.
   - Others: DeepAR-PyTorch `stride_size=24`, which spread into AST and an M5 port; Favorita Kaggle kernels with Wednesday-only origins; Cheng et al. 2026; BuildingsBench fine-tuning; epftoolbox.
