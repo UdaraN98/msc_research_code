@@ -20,6 +20,7 @@ from m5_baselines.models.future_covariates import FUTURE_COV_DIM
 from m5_baselines.models.lstm_global import LSTMGlobalModel, LSTMNet
 from m5_baselines.models.mamba_global import MambaGlobalModel
 from m5_baselines.models.mlp_global import MLPGlobalModel, MLPNet
+from m5_baselines.models.patchtst_global import PatchTSTGlobalModel
 from m5_baselines.models.s4_global import S4DNet, S4GlobalModel
 from m5_baselines.models.ssm_base import SEQ_LEN, SSMGlobalBase
 
@@ -113,6 +114,7 @@ FAMILIES = {
     's4_global': S4GlobalModel,
     'lstm_global': LSTMGlobalModel,
     'mlp_global': MLPGlobalModel,
+    'patchtst_global': PatchTSTGlobalModel,
 }
 
 

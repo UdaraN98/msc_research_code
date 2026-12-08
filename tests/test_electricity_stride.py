@@ -21,7 +21,7 @@ from m5_baselines.models.ssm_base import SEQ_LEN
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
-FAMILIES = ('mamba_global', 's4_global', 'lstm_global', 'mlp_global')
+FAMILIES = ('mamba_global', 's4_global', 'lstm_global', 'mlp_global', 'patchtst_global')
 
 
 # ── metrics ──────────────────────────────────────────────────────────────────

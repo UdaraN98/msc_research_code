@@ -41,6 +41,7 @@ from m5_baselines.models.future_covariates import SOURCE_COLS as FC_SOURCE_COLS
 from m5_baselines.models.lstm_global import LSTMGlobalModel
 from m5_baselines.models.mamba_global import MambaGlobalModel
 from m5_baselines.models.mlp_global import MLPGlobalModel
+from m5_baselines.models.patchtst_global import PatchTSTGlobalModel
 from m5_baselines.models.s4_global import S4GlobalModel
 from m5_baselines.models.ssm_base import set_seed
 from m5_baselines.provenance import git_sha, write_manifest
@@ -105,6 +106,7 @@ MODELS = {
     's4_global':    S4GlobalModel,
     'lstm_global':  LSTMGlobalModel,
     'mlp_global':   MLPGlobalModel,
+    'patchtst_global': PatchTSTGlobalModel,
 }
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s  %(levelname)s  %(message)s')

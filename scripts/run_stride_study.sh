@@ -25,7 +25,8 @@
 #       (stride 1: fast families only, 7x the windows of s7)
 #
 # MODEL (batch B) picks the network family passed to train_stage1.py --model:
-# mamba_global (default) | s4_global | lstm_global | mlp_global.  Output root:
+# mamba_global (default) | s4_global | lstm_global | mlp_global | patchtst_global
+# (transformer family).  Output root:
 #   mamba_global : ${ART}/${O}/${C}/seed_${SEED}          (unchanged: batch A
 #                  and RESUME depend on this exact layout)
 #   any other    : ${ART}/${MODEL}/${O}/${C}/seed_${SEED}
@@ -102,8 +103,8 @@ if [ -z "${STRIDE_FROZEN:-}" ]; then
   case "$ART" in /*) ;; *) ART="${MAIN}/${ART}" ;; esac
   case "$MODEL" in
     mamba_global) ROOT="$ART" ;;
-    s4_global|lstm_global|mlp_global) ROOT="${ART}/${MODEL}" ;;
-    *) echo "REFUSING: unknown MODEL=${MODEL} (mamba_global|s4_global|lstm_global|mlp_global)" >&2
+    s4_global|lstm_global|mlp_global|patchtst_global) ROOT="${ART}/${MODEL}" ;;
+    *) echo "REFUSING: unknown MODEL=${MODEL} (mamba_global|s4_global|lstm_global|mlp_global|patchtst_global)" >&2
        exit 1 ;;
   esac
   # Electricity: its own subtree for every model (the M5 layout above is untouched).

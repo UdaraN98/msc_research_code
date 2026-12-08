@@ -13,7 +13,7 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-FAMILIES = ('mamba_global', 's4_global', 'lstm_global', 'mlp_global')
+FAMILIES = ('mamba_global', 's4_global', 'lstm_global', 'mlp_global', 'patchtst_global')
 
 CELLS = {
     # cell: (stride, covariates, max_windows)
