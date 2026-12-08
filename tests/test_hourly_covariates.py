@@ -100,7 +100,7 @@ class TestRegistry:
 
     def test_hourly(self):
         assert get_builder('hourly') is HourlyCovariates
-        assert set(COVARIATE_BUILDERS) == {'m5_daily', 'hourly'}
+        assert set(COVARIATE_BUILDERS) == {'m5_daily', 'hourly', 'daily'}
 
     def test_unknown_is_loud(self):
         with pytest.raises(ValueError, match='builder'):

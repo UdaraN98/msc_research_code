@@ -149,8 +149,9 @@ class SSMGlobalBase(BaseModel):
         fc_cfg = config.get('future_covariates', {})
         self.future_cov_enabled = bool(fc_cfg.get('enabled', False))
         self.future_cov_ = None      # builder instance, built in fit()
-        # Which calendar to build: 'm5_daily' (default; M5 daily, 15 dims) or
-        # 'hourly' (hour-of-day + day-of-week, 31 dims).  The class also fixes
+        # Which calendar to build: 'm5_daily' (default; M5 daily, 15 dims),
+        # 'hourly' (hour-of-day + day-of-week, 31 dims) or 'daily' (day-of-week
+        # + month from the date alone, 9 dims).  The class also fixes
         # the forecast-step spacing predict() lays the horizon out with.
         self.future_cov_builder = fc_cfg.get('builder', None) or 'm5_daily'
         self.future_cov_cls = get_builder(self.future_cov_builder)

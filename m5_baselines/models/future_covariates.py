@@ -18,9 +18,10 @@ step at the head rather than per context step at the encoder.  The network
 no longer has to infer the weekday from position, which makes it robust to
 any context alignment and lets STRIDE be chosen freely.
 
-Two builders share one interface (rows_for / extend / merge / M / dates),
+Three builders share one interface (rows_for / extend / merge / M / dates),
 selected by config `future_covariates.builder` (see COVARIATE_BUILDERS):
-`m5_daily` (the default, below) and `hourly` (electricity, end of module).
+`m5_daily` (the default, below), `hourly` (electricity) and `daily` (NN5:
+day-of-week + month from the date alone), both at the end of the module.
 
 Layout (FUTURE_COV_DIM = 15)
 ----------------------------
@@ -218,11 +219,60 @@ class HourlyCovariates(FutureCovariates):
         return ts
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Plain daily calendar (NN5, or any daily panel without M5's event columns)
+#
+# Layout (DAILY_COV_DIM = 9)
+#     0-6   day-of-week one-hot (Monday = 0)
+#     7-8   month sin/cos (annual seasonality, as m5_daily columns 13-14)
+#
+# Why not reuse m5_daily: its _build_matrix would fall back to the date for
+# day-of-week and month and leave SNAP/events at zero, but fit() requires the
+# M5 source columns (wday, month, snap, has_event, is_*) to be present, so a
+# bare id/date/sales frame would have to carry six fabricated zero columns
+# and a 'wday' in M5's Saturday = 1 encoding.  This builder reads the date
+# only (source_cols = ()), like `hourly`.
+
+DAILY_COV_DIM = 9
+
+
+def _build_daily_matrix(u: pd.DataFrame) -> np.ndarray:
+    """(n_days, DAILY_COV_DIM) from unique daily dates."""
+    ts = pd.DatetimeIndex(pd.to_datetime(u['date']))
+    off_day = ts != ts.normalize()
+    if off_day.any():
+        raise ValueError(f'DailyCovariates needs dates at midnight; '
+                         f'{int(off_day.sum())} are not (first: {ts[off_day][0]})')
+    n = len(ts)
+    M = np.zeros((n, DAILY_COV_DIM), dtype=np.float32)
+    M[np.arange(n), ts.dayofweek.to_numpy()] = 1.0
+    mo = ts.month.to_numpy().astype(np.float32)
+    M[:, 7] = np.sin(2 * np.pi * mo / 12.0)
+    M[:, 8] = np.cos(2 * np.pi * mo / 12.0)
+    return M
+
+
+class DailyCovariates(FutureCovariates):
+    """Day-of-week + month calendar keyed by date, built from the dates alone.
+
+    Same interface and strictness as FutureCovariates (rows_for raises on a
+    date it was not built with); the step is one day.
+    """
+
+    dim = DAILY_COV_DIM
+    source_cols = ()
+
+    @staticmethod
+    def _build(u: pd.DataFrame) -> np.ndarray:
+        return _build_daily_matrix(u)
+
+
 # config future_covariates.builder -> class.  'm5_daily' is the default, so a
 # config without the key builds exactly what it always did.
 COVARIATE_BUILDERS = {
     'm5_daily': FutureCovariates,
     'hourly': HourlyCovariates,
+    'daily': DailyCovariates,
 }
 DEFAULT_BUILDER = 'm5_daily'
 

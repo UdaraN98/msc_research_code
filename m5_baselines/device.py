@@ -18,8 +18,30 @@ logger = logging.getLogger(__name__)
 os.environ.setdefault('PYTORCH_ENABLE_MPS_FALLBACK', '1')
 
 
+# Environment override for the device the SSM models train on.  Unset (the
+# default) keeps cuda > mps > cpu.  Used to keep smoke runs on the CPU while a
+# GPU batch owns the MPS device: M5_DEVICE=cpu ./scripts/run_stride_study.sh
+# (the runner's frozen re-exec inherits the environment).
+DEVICE_ENV = 'M5_DEVICE'
+_DEVICE_CHOICES = ('cpu', 'mps', 'cuda')
+
+
 def setup_device() -> torch.device:
-    """cuda > mps > cpu, matching the previous inline selection in ssm_base.py."""
+    """cuda > mps > cpu, matching the previous inline selection in ssm_base.py.
+
+    $M5_DEVICE (cpu | mps | cuda), when set, wins; an unknown or unavailable
+    value raises rather than silently picking another device.
+    """
+    forced = os.environ.get(DEVICE_ENV, '').strip().lower()
+    if forced:
+        if forced not in _DEVICE_CHOICES:
+            raise ValueError(f'{DEVICE_ENV}={forced!r}; expected one of {_DEVICE_CHOICES}')
+        if forced == 'cuda' and not torch.cuda.is_available():
+            raise RuntimeError(f'{DEVICE_ENV}=cuda but CUDA is not available')
+        if forced == 'mps' and not torch.backends.mps.is_available():
+            raise RuntimeError(f'{DEVICE_ENV}=mps but MPS is not available')
+        logger.info(f'device forced by {DEVICE_ENV}={forced}')
+        return torch.device(forced)
     if torch.cuda.is_available():
         return torch.device('cuda')
     if torch.backends.mps.is_available():
