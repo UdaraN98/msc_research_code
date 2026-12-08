@@ -1,7 +1,9 @@
 % Paper draft — stride aliasing in state space forecasters.
 % Target: International Journal of Forecasting (elsarticle class on submission).
-% Status: §3 (theory) and §4 (design) drafted; other sections are skeletons
-% with TODOs.  Numbers marked [prov] are provisional until the freeze.
+% Status (8 Dec 2026): abstract, contributions, §3 theory, §4 design and the
+% M5/NN5 results drafted; related work, detection test, electricity and the
+% held-back window still TODO.  Headline reframed after the phase-aligned
+% control: aliasing is an off-phase (deployment) failure.
 \documentclass[11pt,a4paper]{article}
 \usepackage[margin=2.5cm]{geometry}
 \usepackage[T1]{fontenc}
@@ -24,8 +26,8 @@
 \newcommand{\code}[1]{\texttt{#1}}
 \DeclareMathOperator{\lcm}{lcm}
 
-\title{Stride Aliasing in State Space Forecasters:\\ A Positional Shortcut, a
-Calendar-Covariate Interaction and a Forecast-Level Detection Test}
+\title{Stride Aliasing in State Space Forecasters:\\ A Positional Shortcut,
+Unidentified Calendar Effects and an Off-Phase Failure}
 \author{\todo{authors}}
 \date{}
 
@@ -36,37 +38,62 @@ Calendar-Covariate Interaction and a Forecast-Level Detection Test}
 Deep forecasting models are trained on windows cut from each series at a fixed
 stride. When the stride shares a factor $g$ with the seasonal period $P$, the
 training windows reach only $P/g$ of the seasonal phases~\citep{saleem2026phase}.
-We explain what this does to direct multi-step forecasters, and why the usual
-remedy, known-future calendar covariates, does not work.
+We show what this does to direct multi-step forecasters, including state space
+models, and why the usual remedy, known-future calendar covariates, does not
+work.
 
 \textbf{The positional shortcut.} Under full aliasing the training data cannot
 distinguish a forecaster that reads the seasonal phase from its input from one
 that encodes the season by output position. A network that learns the second
 rotates the seasonal pattern by an offset that can be computed in advance.
 
-\textbf{Covariate effects are not identified.} Under any aliasing, the
-covariate effects are fixed only up to free constants that the data never
-constrain.
+\textbf{Covariate effects are not identified.} The slot-by-phase structure of a
+direct forecaster with a shared covariate head is a two-way additive design
+that is disconnected under aliasing, so covariate effects are fixed only up to
+free constants. A forecast from an untrained phase depends on those constants;
+a forecast from a trained phase does not.
 
-On M5 retail data, a Mamba state space model trained at stride~7 forecasts the
-weekly pattern exactly two days out of phase. A coprime stride removes the
-rotation and cuts WRMSSE by about 39\%. As the theory predicts, the effect of
-calendar covariates at stride~7 depends on the random seed, from significantly
-harmful ($+0.27$ WRMSSE) to slightly helpful ($-0.06$). At a coprime stride the
-same covariates help consistently ($-0.23$ to $-0.28$). On daily ATM
-withdrawals (NN5), three further model families show the same pattern:
-covariates never repair the aliasing, and help by up to 30\% once the stride is
-coprime. \todo{electricity}
+\textbf{An off-phase failure.} On M5 retail data, a Mamba model trained at
+stride~7 forecasts the weekly pattern exactly two days out of phase, and a
+coprime stride cuts WRMSSE by 39\%. Yet with the same weights, a forecast
+issued from the trained weekday is as accurate as the coprime model, or more:
+the whole penalty is off-phase. Off-phase, the effect of calendar covariates is
+unstable across random seeds (from $+0.27$ to $-0.06$ WRMSSE); on-phase it is
+stable, as the theory predicts. On daily ATM withdrawals (NN5) three further
+model families show the same split, about 0.61 RMSSE from the trained weekday
+against 1.1--1.2 from the other six, and covariates never repair the aliasing.
+At a coprime stride they help consistently, by up to 30\%. \todo{electricity}
 
-We give a forecast-level test that detects the failure without retraining. We
-show that where the failure becomes visible depends on how a library anchors its
-windows, and we document aliased strides in published models, research code and
-the defaults of popular tooling.
+The failure is therefore a deployment risk: a model that is on-phase at its
+training origin fails when it is used from another phase, for example when it
+is retrained weekly but forecasts daily, or backtested without retraining. We
+document aliased strides in published models, research code and the defaults
+of popular tooling, and give a forecast-level check that needs no retraining.
 \end{abstract}
 
 % ═════════════════════════════════════════════════════════════════════════════
 \section{Introduction}
-\todo{Draft from paper/OUTLINE.md \S1:
+
+\paragraph{Contributions.}
+\begin{enumerate}[noitemsep]
+  \item A mechanism: under full aliasing, minimising training loss does not
+        determine whether a direct forecaster reads the phase or memorises it by
+        output position (Proposition~\ref{prop:shortcut}), and the positional
+        solution rotates the season by a computable offset.
+  \item An identifiability result for calendar covariates: under aliasing the
+        slot-by-phase design is disconnected, so covariate effects are not
+        identified (Proposition~\ref{prop:covariates}), and only off-phase
+        forecasts depend on the free constants (Corollary~\ref{cor:covariates}).
+  \item Evidence that the failure is off-phase: on M5 and NN5, across Mamba,
+        S4D, an LSTM and an MLP, aliased models are as accurate as coprime ones
+        from their trained phase and fail from every other phase; their
+        covariate effect is seed-stable on-phase and not off-phase.
+  \item A deployment view: where the failure shows depends on window
+        anchoring, retraining cadence and backtest design, and aliased strides
+        occur in published models and tooling defaults.
+\end{enumerate}
+
+\todo{Draft the narrative from paper/OUTLINE.md \S1:
 \begin{itemize}[noitemsep]
   \item windowed training is ubiquitous, and stride is chosen for efficiency;
   \item what Saleem et al.\ established, and the gap;
@@ -415,7 +442,8 @@ Shifts are reported modulo 7 on $\{-3,\dots,3\}$.}
 \end{table}
 
 \paragraph{Stride.} Moving from stride 7 to stride 5 without covariates lowers
-WRMSSE by $0.511$--$0.537$ on every (origin, seed) pair, about 39\%. Each pair
+WRMSSE by $0.511$--$0.541$ (mean $0.529$) on every (origin, seed) pair, about
+39\%. Each pair
 is significant under the exact-metric bootstrap. Every stride-7 model without
 covariates is rotated by exactly the predicted two days. Every stride-5 model is
 correctly phased.
@@ -434,6 +462,11 @@ seed 7 helped at $-3$ (O1). At stride 5 the same covariates lower WRMSSE by
 $0.232$--$0.283$ on every pair, with no change of sign. This is the
 seed-dependence that Proposition~\ref{prop:covariates} predicts: an effect that
 is not identified under aliasing and is identified once the stride is coprime.
+Pooled over the six pairs, the stride-7 covariate effect averages $+0.133$ but
+has no consistent sign (4 harmful, 2 helpful; sign test $p = 0.69$), whereas
+the stride-5 effect is $-0.259$ on all six (sign test $p = 0.031$, the minimum
+for six pairs). We therefore do not claim that covariates harm aliased models;
+we claim that their effect there is not determined by the data.
 
 \paragraph{Dispersion, with the seed as the unit.} O1 and O2 reuse the same
 seeds, so the independent units are the three seeds, not six pairs. Averaged
@@ -522,27 +555,83 @@ seeds, forecasts issued from every day of the test week.}
 \end{table}
 
 In all three families, aliased strides stay near 1.1 RMSSE with or without
-covariates. Coprime strides reach about 0.6 once covariates are added. Here
-covariates help by up to 30\% at a coprime stride and by at most 3\% under
-aliasing. Under aliasing their effect is small in either direction, unlike on
-M5, consistent with an effect that the data do not determine.
+covariates. Coprime strides reach about 0.6 once covariates are added; here
+covariates help by up to 30\%, against at most 3\% under aliasing.
 
-\todo{5.5 electricity (per-issue-hour rotation, partial aliasing); 5.6 remedies;
-5.7 families and PatchTST on M5; 5.8 final window and baselines.}
+\paragraph{On-phase versus off-phase.} Each NN5 run forecasts from all seven
+days of the test week, and at stride 7 exactly one of them is a trained phase.
+Splitting the stride-7 forecasts by issue day reproduces the M5 aligned control
+with no retraining (Table~\ref{tab:nn5-phase}). From the trained weekday every
+family is as accurate as the coprime model with covariates, and better than the
+coprime model without them; from the other six weekdays its error roughly
+doubles. The covariate effect from the trained weekday is close to zero in every
+family. Unlike on M5, the off-phase covariate effect is also small and stable
+across seeds: non-identification allows seed dependence, but these optimisers
+do not produce much of it.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lcccc}
+\toprule
+ & \multicolumn{2}{c}{Stride 7} & \multicolumn{2}{c}{Stride 5} \\
+Family & trained weekday & other six & no cov. & cov. \\
+\midrule
+MLP  & 0.614 / 0.613 & 1.142 / 1.102 & 0.640 & 0.601 \\
+LSTM & 0.615 / 0.617 & 1.195 / 1.201 & 0.854 & 0.621 \\
+S4D  & 0.634 / 0.615 & 1.208 / 1.168 & 0.870 & 0.620 \\
+\bottomrule
+\end{tabular}
+\caption{NN5 mean RMSSE by issue day. Stride-7 entries are without / with
+covariates. Two development origins, three seeds.}
+\label{tab:nn5-phase}
+\end{table}
+
+\subsection{M5: further families (provisional)}
+The fast families are running on the full M5 design, including a training-time
+aligned control (window grid anchored on the series end, so the test origin is
+a trained phase), cells matched to stride~7 in window count and gradient steps,
+and stride~1. The first MLP results (seed 42, O1) follow the Mamba pattern:
+aligned stride~7 scores 0.618 without covariates and 0.582 with them, against
+1.220 and 1.547 for the unaligned grid and 0.760 and 0.589 at stride~5. Matching
+the window count leaves stride~7 at 1.581 and stride~5 at 0.600, so the penalty
+is not a data-volume effect. \todo{Complete over 3 seeds $\times$ 2 origins for
+MLP, LSTM and S4D.}
+
+\todo{Electricity (partial aliasing, per-issue-hour rotation); remedies; the
+held-back window and baselines.}
 
 \section{Detecting stride aliasing}
 \todo{Audit CLI; anchoring caveat (Darts); library-defaults table; prevalence
 evidence (research\_notes/Stride aliasing prevalence).}
 
 \section{Recommendations and limitations}
-\todo{Coprime stride or random sampling first; covariates second; evaluate
-from all phases; report stride, anchoring and phase coverage; run the
-fingerprint. Limitations: one M5 store, integer periods only (non-integer
-periods break the gcd rule~\citep{saleem2026phase}), multiple seasonalities not
-tested.}
+\paragraph{Recommendations.}
+\begin{enumerate}[noitemsep]
+  \item Choose a stride coprime to every seasonal period (for hourly data, to
+        168 as well as 24), or sample windows at random offsets.
+  \item Do not rely on calendar covariates to repair aliasing; add them once
+        the stride is coprime, where they help.
+  \item Evaluate from origins covering every phase, not only the phase of the
+        training origin. A model that looks correct immediately after training
+        may be on-phase only by accident of anchoring.
+  \item Report the stride, the window anchoring and the phase coverage.
+  \item Score per hierarchy level: aliasing is mainly an aggregate failure, and
+        bottom-level tests can miss it.
+\end{enumerate}
+
+\paragraph{Limitations.} One M5 store; three seeds for the costliest model;
+integer periods only (non-integer periods break the gcd
+rule~\citep{saleem2026phase}); partial aliasing on real data rests on the
+electricity study. The M5 final window is the public-leaderboard window and
+was used before this study, so only the NN5 final origin is unseen.
 
 \section{Conclusion}
-\todo{}
+Stride aliasing is not a model that is uniformly worse. It is a model that is
+right at the phase it was trained on and wrong everywhere else, with calendar
+effects the data never pinned down. That makes it easy to miss: an immediate
+forecast can look correct, a bottom-level test can see nothing, and covariates
+can appear to help or hurt depending on the seed. A coprime stride removes the
+problem at no cost, and evaluating from every phase reveals it.
 
 \bibliographystyle{plainnat}
 \bibliography{../thesis/refs}

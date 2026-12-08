@@ -319,13 +319,13 @@ Development windows (WRMSSE):
 
 | Model | O1 | O2 |
 |---|---|---|
-| Mamba (stride 5 + covariates) | 0.570–0.589 | 0.543–0.585 |
+| Mamba (stride 5 + covariates), 3 seeds | 0.582 ± 0.011 | 0.560 ± 0.022 |
 | LightGBM | 0.638 ± 0.017 | **0.485 ± 0.023** |
 | ETS + MinT | 0.620 | 0.556 |
 | Clustered LSTM | 0.824 | 0.764 |
 | N-BEATS | 0.834 | 0.796 |
 
-- **vs LightGBM: parity.** Mamba wins O1 and LightGBM wins O2.
+- **vs LightGBM: parity on average.** Mamba is ahead at O1 on all 3 seeds (none significant, p = 0.19–0.42); LightGBM is ahead at O2 on all 3 (each significant). Pooled Δ = +0.009, sign p = 1.0.
 - **vs ETS + MinT:** tie.
 - **vs clustered LSTM and N-BEATS:** Mamba is significantly better on every pair.
 - No SSM had previously been evaluated on M5, as far as the literature check

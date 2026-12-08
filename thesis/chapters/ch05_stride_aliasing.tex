@@ -14,6 +14,12 @@ inquiry, then develops a theory of the failure, and tests the theory on
 synthetic data, on M5 and on a second daily dataset. It closes with a way to
 detect the failure and evidence of how often it arises in practice.
 
+The central finding is that aliasing does not produce a uniformly worse model.
+An aliased model is as accurate as a correctly trained one when it forecasts
+from the phase it was trained on, and fails from every other phase. Calendar
+covariates cannot repair this, because under aliasing the data do not identify
+their effect.
+
 % ─────────────────────────────────────────────────────────────────────────────
 \section{How the problem was found}
 \label{sec:stride-discovery}
@@ -338,6 +344,51 @@ emerges:
 \end{itemize}
 Calendar covariates do not repair aliasing on any family or dataset tested.
 
+\paragraph{On-phase versus off-phase.} Each NN5 run forecasts from all seven
+days of the test week, and at stride 7 exactly one of them is a trained phase.
+Splitting the stride-7 forecasts by issue day repeats the M5 aligned control of
+Section~\ref{sec:stride-aligned} without retraining (Table~\ref{tab:stride-nn5-phase}).
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{lcccc}
+\toprule
+ & \multicolumn{2}{c}{Stride 7} & \multicolumn{2}{c}{Stride 5} \\
+Family & trained weekday & other six & no cov. & cov. \\
+\midrule
+MLP  & 0.614 / 0.613 & 1.142 / 1.102 & 0.640 & 0.601 \\
+LSTM & 0.615 / 0.617 & 1.195 / 1.201 & 0.854 & 0.621 \\
+S4D  & 0.634 / 0.615 & 1.208 / 1.168 & 0.870 & 0.620 \\
+\bottomrule
+\end{tabular}
+\caption{NN5 mean RMSSE by issue day; stride-7 entries are without / with
+covariates.}
+\label{tab:stride-nn5-phase}
+\end{table}
+
+From the trained weekday, every family matches the coprime model with
+covariates and beats it without them. From the other six weekdays its error
+roughly doubles. On NN5 the off-phase covariate effect is small and stable
+across seeds, unlike Mamba on M5: non-identification permits seed dependence
+but does not force it.
+
+\section{Further families on M5 (provisional)}
+\label{sec:stride-families}
+
+The MLP, LSTM and S4D families are running on the full M5 design, including a
+training-time aligned control (\code{train.grid\_anchor: end}, so the test
+origin is a trained phase), cells matched to stride~7 in window count and
+gradient steps, and stride~1. The first MLP results (seed 42, O1) follow the
+Mamba pattern:
+\begin{itemize}[noitemsep]
+  \item aligned stride 7: 0.618 without covariates and 0.582 with them;
+  \item unaligned stride 7: 1.220 and 1.547;
+  \item stride 5: 0.760 and 0.589;
+  \item window-count matched, with covariates: stride 7 1.581, stride 5 0.600,
+        so the penalty is not a data-volume effect.
+\end{itemize}
+\todo{Complete over three seeds and two origins.}
+
 \todo{Electricity (per-issue-hour rotation, partial aliasing), remedies, other
 families on M5, PatchTST, and the final window: add after the freeze.}
 
@@ -374,16 +425,24 @@ issued from other phases. Phase coverage is rarely discussed or documented.
 % ─────────────────────────────────────────────────────────────────────────────
 \section{Discussion}
 
-Three conclusions follow, provisional until the remaining experiments are in.
+Four conclusions follow, provisional until the remaining experiments are in.
 \begin{enumerate}[noitemsep]
+  \item \textbf{The failure is off-phase.} An aliased model is as accurate as
+        a correctly trained one from its trained phase, on two datasets and
+        four model families, and fails from every other phase. It is a
+        deployment risk: a model retrained weekly but used daily, or a
+        backtest without retraining, is exposed.
   \item \textbf{The stride is the fix.} A stride coprime with the seasonal
         period, or random window sampling (to be confirmed), removes the
-        failure. It restored the phase on every model tested.
+        failure. It restored the phase on every model tested, and matching the
+        window count shows that the gain is not a data-volume effect.
   \item \textbf{Covariates are a refinement, not a remedy.} Calendar covariates
         help substantially and reliably only once the stride is coprime. Under
-        aliasing their effect is not identified by the data, and in practice it
-        varies with the random seed.
-  \item \textbf{Evaluate from every phase.} A test set whose origins share the
-        training phase never shows the failure. Under end-anchored sampling, an
-        ordinary forecast does not show it either.
+        aliasing their effect is not identified by the data: it varied in sign
+        with the random seed for Mamba on M5, and was near zero on NN5. From a
+        trained phase it is stable, as the theory predicts.
+  \item \textbf{Evaluate from every phase, and per level.} A test set whose
+        origins share the training phase never shows the failure; under
+        end-anchored sampling an ordinary forecast does not show it either.
+        The damage sits in the aggregates, so a bottom-level test can miss it.
 \end{enumerate}

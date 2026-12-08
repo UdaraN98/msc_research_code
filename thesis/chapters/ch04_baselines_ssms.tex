@@ -273,7 +273,7 @@ less tuned than the final-window model above.
 \toprule
 Model & O1 (29 Feb -- 27 Mar 2016) & O2 (28 Mar -- 24 Apr 2016) \\
 \midrule
-Mamba, stride 5 + covariates & 0.570, 0.588 & 0.585 \\
+Mamba, stride 5 + covariates & $0.582 \pm 0.011$ & $0.560 \pm 0.022$ \\
 LightGBM                     & $0.638 \pm 0.017$ & $\mathbf{0.485 \pm 0.023}$ \\
 ETS + MinTrace (corrected)   & 0.620 & 0.556 \\
 Clustered LSTM (corrected)   & $0.824 \pm 0.005$ & $0.764 \pm 0.015$ \\
@@ -281,9 +281,8 @@ N-BEATS (corrected)          & $0.834 \pm 0.055$ & $0.796 \pm 0.060$ \\
 \bottomrule
 \end{tabular}
 \caption{WRMSSE on the development windows. Baselines are mean $\pm$ standard
-deviation over seeds 42, 1 and 7; ETS is deterministic. Mamba values are
-individual seeds (42 and 1 at O1, 42 at O2). TODO: update with the complete
-seed set and the paired tests once the stride batch finishes.}
+deviation over seeds 42, 1 and 7; ETS is deterministic. Paired tests in
+\code{artifacts/stride\_study/stride\_study.md}.}
 \label{tab:dev-origins}
 \end{table}
 
@@ -291,15 +290,18 @@ Three points stand out.
 \begin{itemize}[noitemsep]
   \item \textbf{The windows differ in difficulty.} Every model is more accurate on
         O2 than on O1, and LightGBM's own score moves by 0.15 between them.
-  \item \textbf{Mamba and LightGBM trade places.} On O1 Mamba is ahead of LightGBM
-        by about 0.06. On O2 LightGBM is ahead by about 0.10, a difference that is
-        significant under the exact-metric test for the seed tested so far.
-        Across windows the two are close, and the evidence supports parity, not
-        a ranking.
+  \item \textbf{Mamba and LightGBM trade places.} On O1 Mamba is ahead of
+        LightGBM for all three seeds, by 0.05 to 0.07, but no single difference
+        is significant ($p = 0.19$ to $0.42$). On O2 LightGBM is ahead for all
+        three seeds, by 0.07 to 0.08, and each difference is significant.
+        Pooled over the six pairs the mean difference is $+0.009$ (sign test
+        $p = 1.0$). The evidence supports parity on average, with LightGBM
+        better on the easier window, not a ranking.
   \item \textbf{Mamba is clearly ahead of the deep baselines.} On every window and
-        seed tested, it is significantly more accurate than the corrected
-        clustered LSTM and N-BEATS. It is roughly level with corrected
-        exponential smoothing with MinTrace.
+        seed, it is significantly more accurate than the corrected clustered
+        LSTM (by 0.19 to 0.26) and N-BEATS (by 0.16 to 0.31). It is level with
+        corrected exponential smoothing with MinTrace: ahead on five of six
+        pairs, none significant.
 \end{itemize}
 
 % ─────────────────────────────────────────────────────────────────────────────
