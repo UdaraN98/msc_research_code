@@ -1,0 +1,342 @@
+% Paper draft — stride aliasing in state space forecasters.
+% Target: International Journal of Forecasting (elsarticle class on submission).
+% Status: §3 (theory) and §4 (design) drafted; other sections are skeletons
+% with TODOs.  Numbers marked [prov] are provisional until the freeze.
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black]{hyperref}
+\usepackage{xcolor}
+
+\newtheorem{proposition}{Proposition}
+\newtheorem{corollary}{Corollary}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\theoremstyle{remark}
+\newtheorem{remark}{Remark}
+\newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
+\DeclareMathOperator{\lcm}{lcm}
+
+\title{Stride Aliasing in State Space Forecasters:\\ A Positional Shortcut, a
+Calendar-Covariate Interaction and a Forecast-Level Detection Test}
+\author{\todo{authors}}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Deep forecasting models are trained on windows cut from each series at a fixed
+stride. When the stride shares a factor $g$ with the seasonal period $P$, the
+training windows reach only $P/g$ of the seasonal phases~\citep{saleem2026phase}.
+We explain what this does to direct multi-step forecasters and why the standard
+remedy does not work.
+
+When $g = P$, the training data cannot distinguish a model that reads the
+seasonal phase from its input from one that encodes the season by output
+position. A model that learns the second forecasts the seasonal pattern rotated
+by an offset that can be computed in advance. Known-future calendar covariates do
+not resolve this. Under any aliasing their effects are identified only up to
+free constants, which the training data never constrain but which a forecast
+from an untrained phase depends on.
+
+On the M5 retail data, a Mamba state space model trained at stride~7 forecasts
+the weekly pattern two days out of phase, exactly as predicted. Adding calendar
+covariates makes it worse by 17\% \todo{final}. At a stride coprime with seven,
+the same covariates improve accuracy by 30\% \todo{final}, and the model matches
+a 48-feature LightGBM. \todo{electricity, NN5, other families.}
+
+We give a forecast-level test that detects the failure without retraining, and
+show that where it appears depends on how a library anchors its windows. Popular
+tooling makes aliased strides easy to choose by accident.
+\end{abstract}
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Introduction}
+\todo{Draft from paper/OUTLINE.md \S1:
+\begin{itemize}[noitemsep]
+  \item windowed training is ubiquitous, and stride is chosen for efficiency;
+  \item what Saleem et al.\ established, and the gap;
+  \item the M5 vignette (inverted weekly profile);
+  \item contributions.
+\end{itemize}}
+
+\section{Related work}
+\todo{From paper/OUTLINE.md \S2 and reports/Stride aliasing novelty check.md:
+\begin{itemize}[noitemsep]
+  \item phase support (with a term map to Saleem et al.);
+  \item aliasing~\citep{zhang2019making};
+  \item shortcut learning~\citep{geirhos2020shortcut};
+  \item evaluation pitfalls~\citep{hewamalage2023forecast};
+  \item multi-step strategies~\citep{bentaieb2012review};
+  \item known-future covariates~\citep{salinas2020deepar,lim2021temporal};
+  \item SSMs for forecasting~\citep{gu2023mamba,wang2025smamba}.
+\end{itemize}}
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Theory}
+\label{sec:theory}
+
+\subsection{Setting}
+
+Consider a series $(y_t)$ with a seasonal component of integer period $P$. A
+\emph{direct multi-step} forecaster maps a context of the last $L$
+observations to $H$ outputs at once:
+\[
+  \hat y_{e+h} = f_h(\mathbf{x}_e, \mathbf{c}_{e}), \qquad h = 0, \dots, H-1,
+\]
+where $\mathbf{x}_e = (y_{e-L}, \dots, y_{e-1})$ is the context ending just
+before the \emph{origin} $e$, and $\mathbf{c}_e = (c_{e}, \dots, c_{e+H-1})$
+are optional known-future covariates. The \emph{phase} of an origin is
+$e \bmod P$.
+
+Training windows are cut at stride $s$. With start-anchored windows, used
+by this paper's harness and by neuralforecast, the training origins are
+$\mathcal{E} = \{e_0 + k s : k = 0, 1, \dots\}$, where $e_0 = L$ plus the
+series' first index.
+
+\begin{definition}[Phase support]
+The \emph{phase support} of a sampling scheme is
+$\Phi = \{e \bmod P : e \in \mathcal{E}\}$. Let $g = \gcd(s, P)$. Then
+$\Phi = \{(e_0 \bmod g) + j g : j = 0, \dots, P/g - 1\}$, which has $P/g$
+elements~\citep{saleem2026phase}. We say the scheme is \emph{fully aliased} if
+$g = P$, \emph{partially aliased} if $1 < g < P$, and \emph{unaliased} if $g = 1$.
+\end{definition}
+
+For an inference origin $e^\ast$, the \emph{offset} is
+$\delta(e^\ast) = (e^\ast - e_0) \bmod g$. It is zero exactly when the
+inference phase lies in $\Phi$. If the windows are instead anchored at the end
+of a series of length $T$ with target length $H$, as in Darts, the training
+origins are $T - H - ks$. The same holds with $e_0$ replaced by $T - H$, so
+$\delta(e^\ast) = (e^\ast - T + H) \bmod g$. In particular, a forecast issued
+immediately at $e^\ast = T$ has offset $H \bmod g$, which is zero whenever the
+target length is a multiple of the period.
+
+\subsection{The positional shortcut}
+
+To isolate the mechanism, suppose the series is a deterministic seasonal profile
+$\sigma: \mathbb{Z}_P \to \mathbb{R}$ plus noise,
+\begin{equation}
+  y_t = \sigma(t \bmod P) + \varepsilon_t, \qquad
+  \mathbb{E}[\varepsilon_t \mid \mathbf{x}] = 0 ,
+  \label{eq:seasonal}
+\end{equation}
+and consider training under squared loss with an unrestricted model class.
+
+\begin{proposition}[Underspecification under full aliasing]
+\label{prop:shortcut}
+Let $g = P$, so every training origin has the same phase $r$. Consider two
+forecasters:
+\begin{itemize}[noitemsep]
+  \item the \emph{phase-reading} forecaster
+        $f^{\mathrm{read}}_h(\mathbf{x}_e) = \sigma\big((\pi(\mathbf{x}_e) + h) \bmod P\big)$,
+        where $\pi(\mathbf{x}_e)$ is the phase recovered from the context;
+  \item the \emph{positional} forecaster
+        $f^{\mathrm{pos}}_h(\mathbf{x}_e) = \sigma\big((r + h) \bmod P\big)$,
+        which ignores its input.
+\end{itemize}
+Then:
+\begin{enumerate}[label=(\roman*),noitemsep]
+  \item both attain the minimum possible expected training loss, and they agree
+        on every training window;
+  \item at an inference origin with phase $r' = r + \delta$, the positional
+        forecaster outputs the true seasonal profile rotated by $\delta$:
+        $f^{\mathrm{pos}}_h = \sigma\big((r' + h - \delta) \bmod P\big)$;
+  \item its excess squared error at that origin is
+        $\frac{1}{H}\sum_{h} \big(\sigma(r'+h-\delta) - \sigma(r'+h)\big)^2$,
+        which is positive unless $\sigma$ has period dividing $\delta$.
+\end{enumerate}
+\end{proposition}
+
+\begin{proof}
+(i) Under~\eqref{eq:seasonal}, the conditional mean of $y_{e+h}$ given any
+information that determines the phase of $e$ is $\sigma((e+h) \bmod P)$. This
+is the minimiser of expected squared loss, with minimum value
+$\mathbb{E}[\varepsilon^2]$. On training windows $e \bmod P = r$, so both
+forecasters output $\sigma((r+h) \bmod P)$ and attain that minimum.
+
+(ii) Substitute $r = r' - \delta$.
+
+(iii) The noise is orthogonal to both forecasts, so the excess loss is the
+squared difference of the conditional means.
+\end{proof}
+
+The proposition says that full aliasing makes the forecasting problem
+\emph{underspecified} in the sense of shortcut learning~\citep{geirhos2020shortcut}.
+The training data contain no evidence that separates reading the phase from
+memorising it by output position. Which solution a network finds is an empirical
+question. A direct multi-step head, in which each output slot $h$ has its own
+weights and bias, can represent $f^{\mathrm{pos}}$ with its biases alone. On M5
+the networks we trained found it (Section~\ref{sec:results}). Their forecasts
+were rotated by exactly the predicted $\delta$, and \todo{all} stride-7 runs had
+a fingerprint shift of $-\delta$.
+
+With partial aliasing, training covers $P/g$ phases, so a forecaster must read
+its input at least to the extent of telling those phases apart. Phases outside
+$\Phi$ are never seen, and the forecast there depends on how the learned
+function extrapolates. The rotation is then no longer exact. Our synthetic
+experiments find it matches the prediction in about 40\% of cases, and the error
+is intermediate between the two regimes (Section~\ref{sec:results}).
+
+\subsection{Why calendar covariates do not repair aliasing}
+
+Now let the forecaster also receive a known-future calendar covariate for each
+output slot. Write $\phi(t) = \mathbf{e}_{t \bmod P} \in \{0,1\}^P$ for the
+one-hot phase indicator; for weekly data this is the day-of-week dummy. All five
+of our model families use the same design. A direct head with a separate bias
+$b_h$ for each slot is combined with a single covariate head that is
+\emph{shared across slots} and applied to each slot's own calendar row. Keeping
+only the parts that matter for identification, slot $h$ of a window with origin
+$e$ outputs
+\begin{equation}
+  \hat y_{e+h} = a(\mathbf{x}_e) + b_h + v_{(e+h) \bmod P},
+  \label{eq:covhead}
+\end{equation}
+where $\mathbf{v} \in \mathbb{R}^P$ holds the covariate weights and
+$a(\mathbf{x}_e)$ collects the parts that do not depend on the slot.
+
+The slot biases and the covariate weights form a two-way additive model in
+(slot, phase). Training informs it only through the (slot, phase) pairs that
+actually occur.
+
+\begin{proposition}[Identifiability of covariate effects]
+\label{prop:covariates}
+On training windows, slot $h$ is paired with phase $p$ if and only if
+$(p - h) \bmod P \in \Phi$. Consider the bipartite graph whose vertices are
+slots and phases, with an edge for each pair that occurs. The decomposition
+$b_h + v_p$ is identified from training data, up to a single global constant,
+if and only if this graph is connected. Its connected components are the $g$
+classes $\{h : h \equiv j \pmod g\}$, each together with its matching coset of
+phases. Hence:
+\begin{enumerate}[label=(\roman*),noitemsep]
+  \item if $g = 1$, the graph is connected and the covariate effects are
+        identified;
+  \item if $g > 1$, there are $g$ components. Adding a constant $c_j$ to the
+        covariate weights of the phases in component $j$, and subtracting it
+        from the biases of that component's slots, leaves every training
+        prediction unchanged. The covariate effects are identified only up to
+        these $g - 1$ free relative constants.
+\end{enumerate}
+\end{proposition}
+
+\begin{proof}
+On a window whose origin has phase $q \in \Phi$, slot $h$ reads phase
+$(q+h) \bmod P$. So slot $h$ meets exactly the phases $h + \Phi$. Since $\Phi$
+is a coset of $g\mathbb{Z}_P$, two slots meet a common phase if and only if
+$h \equiv h' \pmod g$. The components are therefore the $g$ residue classes of
+slots, each with the phase coset it meets. Within a component, each prediction
+$b_h + v_p$ uses a slot and a phase from that component, so the shift by $c_j$
+leaves it unchanged. Across components no prediction ties the constants together.
+When $g = 1$ there is a single component, and a connected two-way additive model
+is identified up to one constant.
+\end{proof}
+
+\begin{corollary}[Covariates act through untrained comparisons]
+\label{cor:covariates}
+Let $g > 1$ and let $e^\ast$ be an inference origin with offset
+$\delta \not\equiv 0 \pmod g$. Then every slot $h$ is paired at inference with a
+phase from a \emph{different} component than in training. Its prediction
+contains $c_{j'} - c_j$ for components $j \neq j'$, a quantity that the training
+loss never constrains. Its sign and size are set by initialisation, weight decay
+and the rest of the network, not by data.
+\end{corollary}
+
+The corollary separates two things. Under aliasing the training data contain no
+information about how the covariate effects compare across components, yet at
+an off-phase origin the forecast depends on exactly that comparison. Covariates
+can therefore move the forecast in either direction. Only $g = 1$ guarantees
+they are learned correctly.
+
+Two empirical findings are consistent with this. On M5 at stride~7 they made the
+forecast worse. In our synthetic study under partial aliasing they also made it
+worse, and they helped only when the stride was coprime with the period. The
+proposition explains why the sign is not pinned down by data. It does not
+predict that the sign is negative. That the effect is consistently harmful in
+our experiments is an empirical finding, which Section~\ref{sec:results}
+examines by switching the covariate head off at inference.
+\todo{Insert the mechanism analysis: WRMSSE with the covariate head zeroed at
+inference, per-slot head contributions by weekday.}
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Experimental design}
+\label{sec:design}
+
+\paragraph{Synthetic data.} Poisson series with a shared, asymmetric,
+calendar-anchored seasonal profile of period $P \in \{7, 12, 24\}$. A direct
+multi-step MLP is trained at every stride from 1 to $2P$ (a subset for
+$P = 12, 24$), with and without one-hot phase covariates. Every configuration
+receives the same 3{,}000 gradient steps, so the stride changes which windows
+exist but not how much training happens. Each model forecasts from $P$ origins,
+one ending on each phase. Three seeds are used.
+
+\paragraph{M5 retail.} Store CA\_1 (3{,}049 items, 12-level hierarchy) with
+horizon 28. The design factors are:
+\begin{itemize}[noitemsep]
+  \item a $2 \times 2$ design: stride $\{7, 5\}$ $\times$ 15 known-future
+        calendar covariates $\{$off, on$\}$;
+  \item stride~8 ($P+1$, for comparison with~\citep{saleem2026phase});
+  \item stride~14 ($g = 7$ with half the windows), plus cells at strides 5 and 7
+        matched in window count, to separate $g$ from data volume;
+  \item remedy cells: random per-series window offsets, uniformly random
+        windows, and stride~1;
+  \item model families: Mamba~\citep{gu2023mamba}, S4D~\citep{gu2022s4d}, an
+        LSTM, an MLP and a PatchTST-style transformer, all sharing one
+        direct multi-step framework with per-slot output biases and a
+        zero-initialised covariate head shared across slots~\eqref{eq:covhead}.
+\end{itemize}
+Models train for a fixed 10 epochs, on held-out validation, with seeds
+$\{42, 1, 7\}$. Two development origins (test windows 29 Feb -- 27 Mar and
+28 Mar -- 24 Apr 2016) are used throughout. The final window (25 Apr -- 22 May
+2016) stays sealed until the design is frozen.
+
+\paragraph{Electricity.} Hourly load of 100 Portuguese clients from the UCI
+data ($P = 24$, horizon 24 hours), with strides $\{24, 12, 8, 25, 23\}$, with
+and without hour-of-day and day-of-week covariates. Forecasts are issued from
+every hour of each test day, so every phase is evaluated.
+
+\paragraph{NN5.} Daily cash withdrawals at 111 ATMs ($P = 7$), with strides
+$\{7, 5, 8, 14\}$, with and without covariates, issued from every day of a
+test week. \todo{origins, horizon}
+
+\paragraph{Metrics and inference.}
+\begin{itemize}[noitemsep]
+  \item \textbf{Accuracy.} WRMSSE for M5; mean RMSSE and MAE relative to seasonal
+        naive for the other datasets.
+  \item \textbf{Phase.} The phase fingerprint: the best circular shift of the
+        aggregate forecast against actuals.
+  \item \textbf{Significance.} Differences in WRMSSE are tested with a circular
+        7-day block bootstrap of the exact metric difference. Effects are pooled
+        across origins and seeds with sign and Wilcoxon tests. For the flat
+        datasets, a paired bootstrap over clients is used.
+\end{itemize}
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Results}
+\label{sec:results}
+\todo{5.1 synthetic (SYNTHETIC\_RESULTS.md); 5.2 M5 2$\times$2 with phase table
+and interaction (artifacts/stride\_study); 5.3 families, P+1, count-matched; 5.4
+remedies; 5.5 electricity and NN5; 5.6 final window and baselines.}
+
+\section{Detecting stride aliasing}
+\todo{Audit CLI; anchoring caveat (Darts); library-defaults table; prevalence
+evidence (research\_notes/Stride aliasing prevalence).}
+
+\section{Recommendations and limitations}
+\todo{Coprime stride or random sampling first; covariates second; evaluate
+from all phases; report stride, anchoring and phase coverage; run the
+fingerprint. Limitations: one M5 store, integer periods only (non-integer
+periods break the gcd rule~\citep{saleem2026phase}), multiple seasonalities not
+tested.}
+
+\section{Conclusion}
+\todo{}
+
+\bibliographystyle{plainnat}
+\bibliography{../thesis/refs}
+\end{document}

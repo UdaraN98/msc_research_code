@@ -71,15 +71,20 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` to do
 - [~] Batch C: clustered LSTM baseline. 5/6 done.
 
 ### Q1-strengthening additions
-- [ ] **Mechanism, part 1:** zero the covariates at inference for trained s7_cov / s5_cov models; per-output-slot and weekday error analysis. No retraining. *(coding agent)*
-- [ ] **Remedy comparison:**
+- [~] **Mechanism, part 1:** zero the covariates at inference for trained s7_cov / s5_cov models; per-output-slot and weekday error analysis. No retraining. *(coding agent)*
+- [~] **Remedy comparison:**
   - training-window sampling modes: random per-series offset, uniformly random windows (GluonTS-style);
   - stride 1, coprime stride, covariates;
   - configs and tests. *(coding agent)*
-- [ ] **Transformer family:** a PatchTST-style direct multi-step model in the shared framework, with the covariate head. *(coding agent)*
-- [ ] **Third real dataset, NN5:** daily cash withdrawals, P = 7, 111 series, outside retail and electricity. *(coding agent)*
-- [ ] **Prevalence check:** published code, configs and papers that train deep forecasters with an aliased stride. *(research agent)*
-- [ ] **Formal proposition and proof sketch:** positional shortcut for a linear direct multi-step model under single-phase training, plus the covariate argument. *(writing: paper §3)*
+- [~] **Transformer family:** a PatchTST-style direct multi-step model in the shared framework, with the covariate head. *(coding agent)*
+- [~] **Third real dataset, NN5:** daily cash withdrawals, P = 7, 111 series, outside retail and electricity. *(coding agent)*
+- [~] **Prevalence check:** published code, configs and papers that train deep forecasters with an aliased stride. *(research agent)*
+- [x] **Formal propositions:** written in `paper/main.tex` §3.
+  - Prop. 1: underspecification under full aliasing (positional vs phase-reading forecasters).
+  - Prop. 2: identifiability of covariate effects. The slot × phase graph has g components; effects are identified only if g = 1.
+  - Cor. 1: off-phase forecasts depend on unconstrained constants.
+
+  NB: the theory explains why the sign of the covariate effect is not fixed by data, not why it is negative. The mechanism analysis must supply that.
 - [ ] **5 seeds on the headline M5 cells** (add seeds 3 and 11). GPU, after the queue below.
 
 ### GPU queue (sequential; prioritised)
@@ -98,12 +103,12 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` to do
 
 ### Writing
 - [x] Thesis Ch. 2 (background), Ch. 3 (framework), Ch. 4 (baselines and SSMs), Ch. 6 (reconciliation), Ch. 7 (reproducibility).
-- [ ] Thesis Ch. 4: corrected LSTM numbers and the dev-origin comparison table. *(this session)*
+- [x] Thesis Ch. 4: corrected LSTM numbers and the dev-origin comparison table. Mamba and LightGBM trade places across O1/O2, so the claim is parity.
 - [ ] Thesis Ch. 5 (stride aliasing): from paper §3–§6, after results.
 - [ ] Thesis Ch. 1, 8, 9: after the freeze.
 - [x] Paper outline (`paper/OUTLINE.md`).
-- [ ] Paper LaTeX draft:
-  - [ ] §3 theory with the proposition, and §4 design *(this session)*;
+- [~] Paper LaTeX draft (`paper/main.tex`):
+  - [x] abstract (provisional), §3 theory, §4 design;
   - [ ] results sections as batches land.
 - [ ] References to complete: Saleem et al. (co-authors), S-Mamba (authors).
 - [ ] First Overleaf compile of the thesis.
