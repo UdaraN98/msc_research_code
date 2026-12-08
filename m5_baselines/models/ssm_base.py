@@ -28,6 +28,10 @@ logger = logging.getLogger(__name__)
 SEQ_LEN = 56   # lookback = 2 × horizon, matches N-BEATS input_size
 STRIDE  = 7    # sample one window per week to bound dataset size
 
+# train.sampling: where each series' training windows start (see
+# SSMGlobalBase._window_starts).  'grid' is the historical behaviour.
+SAMPLING_MODES = ('grid', 'random_offset', 'uniform')
+
 # Full engineered-feature set (sales + 36 features = input_dim 37).
 DEFAULT_FEATURE_COLS = (
     # calendar
@@ -137,6 +141,23 @@ class SSMGlobalBase(BaseModel):
         self.n_windows_total_: int | None = None  # windows built, before the cap
         self.n_windows_: int | None = None        # windows actually trained on
 
+        # ── Training-window sampling (remedy comparison; default 'grid') ──────
+        # grid          : starts 0, s, 2s, ... for every series (historical,
+        #                 bit-identical; all series share one phase set).
+        # random_offset : the same grid shifted by a per-series offset drawn
+        #                 once from [0, s), so phases differ ACROSS series
+        #                 while each series still sees only P/g of them.
+        # uniform       : starts drawn uniformly without replacement from all
+        #                 valid positions (GluonTS-style), as many per series
+        #                 as grid would build, so the window budget matches.
+        # Draws come from a numpy Generator seeded from torch.initial_seed()
+        # (see _sampling_rng); 'grid' draws nothing.  The zero-target filter
+        # applies after the starts are chosen, in every mode.
+        self.sampling = str(train_cfg.get('sampling', 'grid') or 'grid')
+        if self.sampling not in SAMPLING_MODES:
+            raise ValueError(f'train.sampling must be one of {SAMPLING_MODES}, '
+                             f'got {self.sampling!r}')
+
         # ── Early stopping on val loss (default off) ──────────────────────────
         # Stage-1 only (ignored when _train_loop runs extra fine-tuning epochs).
         # Restores the best-val weights at the end.  Only meaningful together
@@ -213,13 +234,16 @@ class SSMGlobalBase(BaseModel):
     # ── data helpers ──────────────────────────────────────────────────────────
     @staticmethod
     def _make_sequences(values: np.ndarray, horizon: int,
-                        stride: int = STRIDE) -> tuple:
+                        stride: int = STRIDE, starts=None) -> tuple:
         """
         Slide a window of SEQ_LEN over *values* and collect (x, y) pairs.
         Windows whose y is entirely zero are skipped (inactive items).
+        `starts` overrides the stride grid with explicit window starts.
         """
         xs, ys, idxs = [], [], []
-        for i in range(0, len(values) - SEQ_LEN - horizon + 1, stride):
+        if starts is None:
+            starts = range(0, len(values) - SEQ_LEN - horizon + 1, stride)
+        for i in starts:
             y = values[i + SEQ_LEN: i + SEQ_LEN + horizon]
             if y.sum() > 0:
                 xs.append(values[i: i + SEQ_LEN])
@@ -256,6 +280,35 @@ class SSMGlobalBase(BaseModel):
 
         return mat
 
+    @staticmethod
+    def _sampling_rng() -> np.random.Generator:
+        """Generator for train.sampling draws, seeded from the run seed.
+
+        torch.initial_seed() is what set_seed() set, so the draw is
+        deterministic per seed.  The extra key word keeps this stream apart
+        from _subsample_windows' (seeded from the same torch seed).
+        """
+        return np.random.default_rng([torch.initial_seed(), 0x5A4D])
+
+    def _window_starts(self, n_days: int, rng: np.random.Generator | None):
+        """Candidate window starts for one series of n_days rows.
+
+        Valid starts are 0 .. n_valid-1 with n_valid = n_days - SEQ_LEN -
+        horizon + 1.  grid -> range(0, n_valid, stride); random_offset ->
+        range(o, n_valid, stride), o ~ U{0..stride-1} drawn once for this
+        series (count within 1 of grid's); uniform -> len(grid) starts drawn
+        without replacement from 0..n_valid-1, sorted.
+        """
+        n_valid = n_days - SEQ_LEN - self.horizon + 1
+        grid = range(0, max(n_valid, 0), self.stride)
+        if self.sampling == 'grid' or n_valid <= 0:
+            return grid
+        if self.sampling == 'random_offset':
+            off = int(rng.integers(self.stride))
+            return range(off, n_valid, self.stride)
+        # uniform
+        return np.sort(rng.choice(n_valid, size=len(grid), replace=False)).tolist()
+
     def _build_train_tensors(
         self, combined: pd.DataFrame
     ) -> tuple:
@@ -263,10 +316,13 @@ class SSMGlobalBase(BaseModel):
 
         Returns a 3-tuple when conditioning_enabled, else a 2-tuple.
         series_idx is a LongTensor of shape (N,) mapping each window to its series.
+        Window starts follow train.sampling (see _window_starts).
         """
         all_x, all_y = [], []
         all_idx: list[int] = []  # populated only when conditioning_enabled
         all_fc: list = []        # populated only when future_cov_enabled
+        rng = None if self.sampling == 'grid' else self._sampling_rng()
+        n_cand = 0               # candidate starts, before the zero-target filter
         for uid, grp in combined.groupby('id'):
             grp_s = grp.sort_values('date')
             vals  = grp_s['sales'].values.astype(np.float32)
@@ -278,9 +334,11 @@ class SSMGlobalBase(BaseModel):
             cov_s = (self.future_cov_.rows_for(grp_s['date'].values)
                      if self.future_cov_enabled else None)
 
+            starts = self._window_starts(len(vals), rng)
+            n_cand += len(starts)
             if self.input_mode == 'raw':
                 xs, ys, widx = self._make_sequences(
-                    vals / scale, self.horizon, stride=self.stride
+                    vals / scale, self.horizon, stride=self.stride, starts=starts
                 )
                 all_x.extend(xs)
                 all_y.extend(ys)
@@ -292,7 +350,7 @@ class SSMGlobalBase(BaseModel):
                 continue
 
             feat_mat = self._build_feat_matrix(grp_s, scale)
-            for i in range(0, len(vals) - SEQ_LEN - self.horizon + 1, self.stride):
+            for i in starts:
                 y_raw = vals[i + SEQ_LEN: i + SEQ_LEN + self.horizon]
                 if y_raw.sum() > 0:
                     all_x.append(feat_mat[i: i + SEQ_LEN])
@@ -304,6 +362,9 @@ class SSMGlobalBase(BaseModel):
 
         if not all_x:
             raise RuntimeError("No training windows — check data columns / split.")
+        logger.info(f'  sampling={self.sampling} stride={self.stride}: '
+                    f'{n_cand:,} candidate windows, {len(all_x):,} after the '
+                    'zero-target filter')
 
         all_x, all_y, all_idx, all_fc = self._subsample_windows(
             all_x, all_y, all_idx, all_fc)

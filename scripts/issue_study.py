@@ -191,7 +191,7 @@ def run(ds: FlatDataset, argv=None):
     tp = trained_phases(m.stride, ds.period, SEQ_LEN)
     offs = [expected_offset(m.stride, ds.period, SEQ_LEN, test_start_t + k)
             for k in range(len(issue_times))]
-    log.info(f'model={args.model}  stride={m.stride}  future_covariates={m.future_cov_enabled} '
+    log.info(f'model={args.model}  stride={m.stride}  sampling={m.sampling}  future_covariates={m.future_cov_enabled} '
              f'(builder {m.future_cov_builder}, dim {m.future_cov_dim})  epochs={m.epochs}  '
              f'device={m.device}  trained phases={tp}  expected offset by issue {U}={offs}')
 
@@ -245,7 +245,7 @@ def run(ds: FlatDataset, argv=None):
     # scripts/run_stride_study.sh skips cells that have one).
     summary = {
         'dataset': ds.name, 'period': ds.period,
-        'model': args.model, 'seed': args.seed, 'stride': m.stride,
+        'model': args.model, 'seed': args.seed, 'stride': m.stride, 'sampling': m.sampling,
         'evaluation': f'issue_{U}s',
         **{k: _r(v) for k, v in agg.items()},
         'git_sha': git_sha(), 'config': args.config,

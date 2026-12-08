@@ -82,5 +82,6 @@ def test_main_runs_every_model(workspace, monkeypatch, model):
     assert s['model'] == model
     assert s['epochs'] == 1 and s['epochs_run'] == 1
     assert s['max_windows'] == 60 and s['n_windows'] == 60
+    assert s['sampling'] == 'grid'
     assert s['n_windows_before_cap'] > 60
     assert s['best_shift'] in range(-6, 7)

@@ -174,7 +174,7 @@ def main():
                  f'-> {100*n_agg/(n_agg+n_bottom_series):.1f}% of series')
 
     m = MODELS[args.model](config)
-    log.info(f'model={args.model}  stride={m.stride}  max_windows={m.max_windows}  future_covariates={m.future_cov_enabled}  '
+    log.info(f'model={args.model}  stride={m.stride}  sampling={m.sampling}  max_windows={m.max_windows}  future_covariates={m.future_cov_enabled}  '
              f'epochs={m.epochs}  phase_aligned={m.phase_aligned_predict}  '
              f'include_aggregates={args.include_aggregates}')
 
@@ -234,6 +234,7 @@ def main():
                'origin': days.origin,
                'test_days': [days.test_days[0], days.test_days[-1]],
                'holdout_val': m.holdout_val,
+               'sampling': m.sampling,
                'max_windows': m.max_windows,
                'n_windows': m.n_windows_,
                'n_windows_before_cap': m.n_windows_total_,

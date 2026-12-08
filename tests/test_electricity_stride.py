@@ -103,8 +103,9 @@ def test_train_electricity_end_to_end(cell, tmp_path, monkeypatch):
               'mae_rel_snaive', 'train_minutes', 'n_windows', 'expected_offset',
               'mean_rmsse_trained', 'mean_rmsse_untrained', 'mae_rel_snaive_trained',
               'mae_rel_snaive_untrained', 'shift_match_frac', 'n_trained_issue_hours',
-              'issue_hour_table', 'predict_seconds'):
+              'issue_hour_table', 'predict_seconds', 'sampling'):
         assert k in s, k
+    assert s['sampling'] == 'grid'
     stride = int(cell[1:3])
     assert s['stride'] == stride and s['origin'] == 'O1' and s['epochs'] == 1
     assert s['future_covariates'] is cell.endswith('_cov')
