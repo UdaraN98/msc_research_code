@@ -1,0 +1,122 @@
+# Progress, findings and to-do
+
+Last updated: **2026-12-08**, during the 15-day sprint (4–18 Dec 2026).
+
+Deliverables:
+- MSc thesis (due ≈ May 2027);
+- a Q1 paper on stride aliasing (target: *International Journal of Forecasting*).
+
+This file is the single place to resume from. Detailed evidence lives in:
+- `SYNTHETIC_RESULTS.md`, `STAGE1_RESULTS.md`, `RECONCILIATION_RESULTS.md`, `REGENERATION_RESULTS.md`;
+- `artifacts/stride_study/stride_study.md`, `artifacts/audit/BASELINE_AUDIT.md`;
+- `reports/Stride aliasing novelty check.md`.
+
+---
+
+## 1. Current findings
+
+M5 figures are WRMSSE on CA_1. "Pair" = one (origin, seed); development origins are O1 and O2.
+
+### Paper findings (stride aliasing)
+
+| # | Finding | Evidence | Novelty |
+|---|---|---|---|
+| F1 | **Positional shortcut.** When the stride shares the seasonal period (g = P), a direct multi-step model learns the season from output position. | Synthetic: rotation matches the prediction in 100% of g = P runs (P = 7, 12, 24). M5: every stride-7 run is locked. | New (Saleem et al. give no mechanism) |
+| F2 | **Exact rotation.** Offset = (T − L) mod g for start-anchored windows; (e − (T − H)) mod g for end-anchored ones. | M5: predicted 2, measured −2 in 4/4 stride-7 no-covariate runs. Synthetic: 100%. Electricity smoke: ≈ +8 h. | New |
+| F3 | **Fixing the stride is the main correction.** Stride 7 → 5, no covariates: Δ = +0.527 to +0.537 (≈ −39% WRMSSE), all phases correct. | 4/4 pairs, each significant. | New on M5 / deep models |
+| F4 | **Covariate–aliasing interaction ("paradox").** | M5 seeds 42 and 1, see the table below. Synthetic: covariates make partial aliasing worse (P = 24: 0.165 → 0.284). | **New, the headline** |
+| F5 | **Error rises with g** under a fixed gradient budget. | Synthetic, P = 7, 12, 24. | Partly anticipated (Saleem et al., P = 24 only, confounded with window count) |
+| F6 | **Window anchoring decides where the failure shows.** End-anchored libraries (Darts) are on-phase straight after training; the failure appears only in backtests. | Derived; brute-force tested. | New |
+| F7 | **Practical exposure.** 30/36 neuralforecast Auto* tuners search `step_size ∈ {1, h}`; Google Vertex AI recommends stride 7. | Library source and docs. | New observation |
+| F8 | **Forecast-level detector and offset calculator.** | `m5_baselines/phase_lock.py`, `scripts/audit_phase.py`. | New tool |
+
+F4 in numbers:
+
+| Effect | Mean Δ WRMSSE | Range | Pairs |
+|---|---|---|---|
+| Covariates at stride 7 (worse) | **+0.231** (≈ +17%) | +0.199 to +0.268 | 4/4 significant |
+| Covariates at stride 5 (better) | **−0.252** (≈ −30%) | −0.264 to −0.232 | 3/3 significant |
+| Interaction | +0.494 | | 3/3 significant |
+
+**Retracted:** the "mixed phase" shift of −3 for stride 7 + covariates. It appeared for seed 42 only; seed 1 shows −2.
+
+**Not ours:** the P/gcd(s, P) phase-support arithmetic and the coprime-stride fix (Saleem et al., *Forecasting* 8(6):124, 3 Dec 2026).
+
+### Thesis findings
+
+| # | Finding | Evidence |
+|---|---|---|
+| T1 | **Mamba ≈ LightGBM.** O3: 0.491 ± 0.004 vs 0.495 (seed 42 p = 0.88). Development origins: 0.581 vs 0.590 (mixed wins). | Ch. 4 |
+| T2 | **Mamba vs other baselines.** Ties ETS+MinT (0.599); significantly better than the corrected clustered LSTM (0.808) and N-BEATS (0.816) on every pair. | Dev origins |
+| T3 | **Reconciliation on CA_1.** No method beats bottom-up; 9/11 are significantly worse. The earlier "−30%" was Stage-2 compensating for the phase defect. | Ch. 6 |
+| T4 | **Three broken baselines, fixed.** | Ch. 4, Ch. 7 |
+| T5 | **Methodological.** A bottom-level DM test contradicts the hierarchical metric; early stopping confounds comparisons between cells; non-held-out validation. | Ch. 3, Ch. 7 |
+
+T4 detail:
+
+| Baseline | Problem | June | Corrected |
+|---|---|---|---|
+| ETS+MinT | Forecasts under the wrong item IDs | 2.589 | 0.576 |
+| N-BEATS | MAE default loss, and "epochs" passed as optimiser steps | 1.602 | 0.791 |
+| Clustered LSTM | Forecast the validation window, labelled as test | 0.760 | 0.75–0.83 on dev origins |
+
+---
+
+## 2. Checklist
+
+Legend: `[x]` done · `[~]` in progress · `[ ]` to do
+
+### Running now
+- [~] Batch A: Mamba 2×2 on M5, O1/O2 × seeds 42/1/7. 15/24 done; seed 7 ends ≈ 22:45 on 8 Dec.
+- [~] Batch C: clustered LSTM baseline. 5/6 done.
+
+### Q1-strengthening additions
+- [ ] **Mechanism, part 1:** zero the covariates at inference for trained s7_cov / s5_cov models; per-output-slot and weekday error analysis. No retraining. *(coding agent)*
+- [ ] **Remedy comparison:**
+  - training-window sampling modes: random per-series offset, uniformly random windows (GluonTS-style);
+  - stride 1, coprime stride, covariates;
+  - configs and tests. *(coding agent)*
+- [ ] **Transformer family:** a PatchTST-style direct multi-step model in the shared framework, with the covariate head. *(coding agent)*
+- [ ] **Third real dataset, NN5:** daily cash withdrawals, P = 7, 111 series, outside retail and electricity. *(coding agent)*
+- [ ] **Prevalence check:** published code, configs and papers that train deep forecasters with an aliased stride. *(research agent)*
+- [ ] **Formal proposition and proof sketch:** positional shortcut for a linear direct multi-step model under single-phase training, plus the covariate argument. *(writing: paper §3)*
+- [ ] **5 seeds on the headline M5 cells** (add seeds 3 and 11). GPU, after the queue below.
+
+### GPU queue (sequential; prioritised)
+1. [~] Batch A, seed 7.
+2. [ ] M5 fast families (MLP, LSTM, S4D):
+   - 2×2 + s8, 2 origins × 3 seeds;
+   - s14 and the count-matched cells for MLP only (cheapest).
+3. [ ] Electricity:
+   - MLP / LSTM / S4D, all 10 cells;
+   - Mamba s24 vs s25.
+4. [ ] Remedy cells (fast families first; Mamba on the headline remedy only).
+5. [ ] NN5: 2×2-equivalent cells (s7 vs coprime × covariates), fast families + Mamba.
+6. [ ] Transformer family on the M5 2×2 and electricity s24/s25.
+7. [ ] Seeds 3 and 11 on the M5 Mamba 2×2.
+8. [ ] **Freeze → unseal O3** for the headline cells and all baselines.
+
+### Writing
+- [x] Thesis Ch. 2 (background), Ch. 3 (framework), Ch. 4 (baselines and SSMs), Ch. 6 (reconciliation), Ch. 7 (reproducibility).
+- [ ] Thesis Ch. 4: corrected LSTM numbers and the dev-origin comparison table. *(this session)*
+- [ ] Thesis Ch. 5 (stride aliasing): from paper §3–§6, after results.
+- [ ] Thesis Ch. 1, 8, 9: after the freeze.
+- [x] Paper outline (`paper/OUTLINE.md`).
+- [ ] Paper LaTeX draft:
+  - [ ] §3 theory with the proposition, and §4 design *(this session)*;
+  - [ ] results sections as batches land.
+- [ ] References to complete: Saleem et al. (co-authors), S-Mamba (authors).
+- [ ] First Overleaf compile of the thesis.
+
+### Housekeeping
+- [ ] Re-run the aggregators after each batch, and commit the tables.
+- [ ] Keep the Mac plugged in with the lid open during batches. Two pauses so far: 14 h and 4 h.
+- [ ] Prune old `.worktrees/` (keep the one a running batch uses).
+
+---
+
+## 3. Risks
+
+- **Partial aliasing on real data** (covariates harmful when 1 < g < P) is shown only synthetically. The electricity smoke run hinted that covariates *hold* the phase at stride 8. This is the main risk to F4.
+- **Scope.** The GPU queue above is ≈ 4–5 days of continuous compute. Items 6–7 may slip past the 13 Dec freeze into the pre-submission phase (Jan–Feb 2027).
+- **Novelty.** Same-group follow-up work by Saleem et al. (they list LSTM/TCN/Transformer as future work) could pre-empt the deep-model angle. The SSM/M5 and covariate angles are safer.
