@@ -132,6 +132,19 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` to do
 
 ---
 
+## 2b. Early NN5 result (MLP, 48 runs, 8 Dec)
+
+**F4 must be reframed.**
+- The stride effect holds strongly: s7/s14 ≈ 1.1 mean RMSSE vs s5/s8 ≈ 0.6.
+- At s7, covariates help slightly (−3% to −4%) instead of hurting. On M5 with Mamba they hurt by +17%.
+- Robust across both datasets: covariates do **not** repair aliasing, and they help much more at coprime strides (−4% to −12%).
+
+Use this claim: "calendar covariates do not repair stride aliasing; their effect under aliasing is unreliable (its sign varies by model and dataset), consistent with Prop. 2; they are reliably useful only once the stride is coprime."
+
+To do:
+- confirm with the NN5 LSTM/S4D runs and the M5 fast families;
+- update the paper abstract and §3 wording.
+
 ## 3. Risks
 
 - **Partial aliasing on real data** (covariates harmful when 1 < g < P) is shown only synthetically. The electricity smoke run hinted that covariates *hold* the phase at stride 8. This is the main risk to F4.
