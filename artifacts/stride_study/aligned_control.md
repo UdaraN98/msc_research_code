@@ -29,6 +29,7 @@ Scored on the first H − δ test days of each origin (δ = (T − L) mod 7). Al
 | O2       | s5_nocov |      7 |       2 |          0.8102 |             0.8093 |         0.7894 |                 0 |           0.8093 |       0.7894 |               0 |
 | O2       | s5_cov   |      1 |       2 |          0.5430 |             0.5419 |         0.3741 |                 0 |           0.5419 |       0.3741 |               0 |
 | O2       | s5_cov   |     42 |       2 |          0.5851 |             0.5854 |         0.4576 |                 0 |           0.5854 |       0.4576 |               0 |
+| O2       | s5_cov   |      7 |       2 |          0.5510 |             0.5517 |         0.3923 |                 0 |           0.5517 |       0.3923 |               0 |
 
 ## Effects (Δ WRMSSE)
 
@@ -38,7 +39,7 @@ Scored on the first H − δ test days of each origin (δ = (T − L) mod 7). Al
 | O1       |      7 |                 -0.0224 |         -0.2604 |                       -0.2458 |                     -0.0078 |                   -0.0166 |
 | O1       |     42 |                 -0.0037 |         -0.2619 |                       -0.2568 |                      0.0014 |                    0.2639 |
 | O2       |      1 |                 -0.0364 |         -0.2817 |                       -0.2750 |                     -0.0298 |                    0.1708 |
-| O2       |      7 |                  0.0084 |        nan      |                       -0.2525 |                    nan      |                   -0.0314 |
+| O2       |      7 |                  0.0084 |         -0.2576 |                       -0.2525 |                      0.0135 |                   -0.0314 |
 | O2       |     42 |                 -0.0184 |         -0.2302 |                       -0.2520 |                     -0.0401 |                    0.2393 |
 
 ## Across-seed SD of each effect (seed-level, origins averaged)
@@ -46,9 +47,9 @@ Scored on the first H − δ test days of each origin (δ = (T − L) mod 7). Al
 |                             |     sd |
 |:----------------------------|-------:|
 | cov_effect_s7_aligned       | 0.0080 |
-| cov_effect_s5               | 0.0146 |
+| cov_effect_s5               | 0.0147 |
 | stride_effect_nocov_aligned | 0.0078 |
-| stride_effect_cov_aligned   | 0.0059 |
+| stride_effect_cov_aligned   | 0.0113 |
 | cov_effect_s7_unaligned     | 0.1450 |
 
-Runtime 697s.
+Runtime 637s.

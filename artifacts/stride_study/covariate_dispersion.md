@@ -8,7 +8,7 @@ p_perm: exact permutation test of SD(aliased)/SD(coprime) over seed-level values
 
 | dataset   | model        |   n_aliased |   n_coprime |   sd_aliased |   sd_coprime |   sd_ratio |   p_perm |   p_brown_forsythe |   r_O1_O2_aliased | sign_flips   |
 |:----------|:-------------|------------:|------------:|-------------:|-------------:|-----------:|---------:|-------------------:|------------------:|:-------------|
-| m5        | mamba_global |           3 |           3 |        0.171 |        0.015 |     11.648 |    0.050 |              0.350 |             1.000 | True         |
+| m5        | mamba_global |           3 |           3 |        0.171 |        0.014 |     11.825 |    0.050 |              0.350 |             1.000 | True         |
 | nn5       | lstm_global  |           6 |           6 |        0.014 |        0.032 |      0.423 |    1.000 |              0.090 |             0.962 | True         |
 | nn5       | mlp_global   |           6 |           6 |        0.011 |        0.018 |      0.598 |    0.898 |              0.018 |             0.963 | False        |
 | nn5       | s4_global    |           6 |           6 |        0.015 |        0.023 |      0.675 |    1.000 |              0.661 |             0.947 | False        |
@@ -17,7 +17,7 @@ p_perm: exact permutation test of SD(aliased)/SD(coprime) over seed-level values
 
 | dataset   | model        |   stride |   g |   n_seeds |    mean |     sd |     min |     max |
 |:----------|:-------------|---------:|----:|----------:|--------:|-------:|--------:|--------:|
-| m5        | mamba_global |        5 |   1 |         3 | -0.2578 | 0.0147 | -0.2738 | -0.2452 |
+| m5        | mamba_global |        5 |   1 |         3 | -0.2586 | 0.0144 | -0.2738 | -0.2452 |
 | m5        | mamba_global |        7 |   7 |         3 |  0.1333 | 0.1707 | -0.0630 |  0.2467 |
 | nn5       | lstm_global  |        5 |   1 |         3 | -0.2335 | 0.0254 | -0.2564 | -0.2062 |
 | nn5       | lstm_global  |        7 |   7 |         3 |  0.0062 | 0.0073 |  0.0007 |  0.0145 |
@@ -39,6 +39,7 @@ p_perm: exact permutation test of SD(aliased)/SD(coprime) over seed-level values
 | m5        | mamba_global |        5 |   1 | O1       |      1 |  0.8521 | 0.5877 | -0.2644 |
 | m5        | mamba_global |        5 |   1 | O2       |      1 |  0.8263 | 0.5430 | -0.2833 |
 | m5        | mamba_global |        5 |   1 | O1       |      7 |  0.8435 | 0.5892 | -0.2543 |
+| m5        | mamba_global |        5 |   1 | O2       |      7 |  0.8102 | 0.5510 | -0.2591 |
 | m5        | mamba_global |        5 |   1 | O1       |     42 |  0.8279 | 0.5699 | -0.2580 |
 | m5        | mamba_global |        5 |   1 | O2       |     42 |  0.8175 | 0.5851 | -0.2324 |
 | m5        | mamba_global |        7 |   7 | O1       |      1 |  1.3810 | 1.6144 |  0.2334 |

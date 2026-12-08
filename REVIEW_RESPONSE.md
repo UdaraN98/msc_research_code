@@ -56,7 +56,7 @@ result.
   `artifacts/stride_study/covariate_dispersion.md`. Seed-level values average the
   two origins.
 - **M5 Mamba.**
-  - Across-seed SD 0.171 aliased vs 0.015 coprime: ratio 11.6.
+  - Across-seed SD 0.171 aliased vs 0.014 coprime: ratio 11.8.
   - Exact permutation p = 0.05, the minimum with 3 vs 3 seeds.
   - Brown–Forsythe p = 0.35.
   - A seed's effect at O1 predicts its effect at O2.

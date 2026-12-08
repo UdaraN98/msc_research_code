@@ -1,8 +1,8 @@
 # Research summary: State space models for hierarchical retail forecasting, and stride aliasing
 
 *Self-contained summary of the project as of 8 December 2026 (updated after an
-external review the same evening). Numbers marked (prov.) are provisional: one
-M5 run and the held-back final-window runs are still outstanding.*
+external review the same evening). All 24 M5 Mamba development runs are complete; the held-back final-window runs
+are still outstanding.*
 
 ---
 
@@ -153,7 +153,7 @@ pulls them toward zero only negligibly.
 **Testable predictions.**
 1. Under aliasing the covariate effect *may* vary across seeds; with a coprime
    stride it should be stable. Non-identification permits this but does not
-   force it. Observed for Mamba on M5 (SD ratio 11.6); **not** observed for
+   force it. Observed for Mamba on M5 (SD ratio 11.8); **not** observed for
    MLP/LSTM/S4D on NN5 (ratio < 1, effect ≈ 0 and stable).
 2. **Sharp prediction:** from an *on-phase* origin (δ ≡ 0) the forecast does not
    involve the free constants, so the covariate effect must be seed-stable even
@@ -185,8 +185,8 @@ Relative RMSSE at P = 24, no covariates:
 |---|---|---|---|
 | Stride 7, no covariates | 1.365 / 1.381 / 1.355 | 1.348 / 1.353 / 1.351 | **−2 in every run** |
 | Stride 7, covariates | 1.633 / 1.614 / 1.291 | 1.574 / 1.552 / 1.289 | −3 / −2 / −3 and −3 / −2 / −2 (the logged "+4" is −3 mod 7) |
-| Stride 5, no covariates | 0.828 / 0.852 / 0.844 | 0.817 / 0.826 / (prov.) | 0 |
-| Stride 5, covariates | 0.570 / 0.588 / 0.589 | 0.585 / 0.543 / (prov.) | 0 |
+| Stride 5, no covariates | 0.828 / 0.852 / 0.844 | 0.817 / 0.826 / 0.810 | 0 |
+| Stride 5, covariates | 0.570 / 0.588 / 0.589 | 0.585 / 0.543 / 0.551 | 0 |
 
 - **Stride effect.** Stride 7 → 5 without covariates lowers WRMSSE by 0.51–0.54
   (≈ −39%) on every pair, each significant.
@@ -197,7 +197,7 @@ Relative RMSSE at P = 24, no covariates:
 | Stride 7, O1 | +0.268 | +0.233 | **−0.064** |
 | Stride 7, O2 | +0.225 | +0.199 | **−0.062** |
 | Stride 5, O1 | −0.258 | −0.264 | −0.254 |
-| Stride 5, O2 | −0.232 | −0.283 | (prov.) |
+| Stride 5, O2 | −0.232 | −0.283 | −0.259 |
 
 - **At stride 7 the sign flips with the seed.** Each value is significant in its
   own direction.
@@ -234,7 +234,7 @@ O1 and O2 reuse seeds, so the independent units are 3 seeds, not 6 pairs.
 
 | Dataset / model | SD aliased | SD coprime | Ratio | Exact perm. p |
 |---|---|---|---|---|
-| M5 / Mamba | 0.171 | 0.015 | 11.6 | 0.05 (minimum attainable) |
+| M5 / Mamba | 0.171 | 0.014 | 11.8 | 0.05 (minimum attainable) |
 | NN5 / LSTM | 0.014 | 0.032 | 0.42 | 1.0 |
 | NN5 / MLP | 0.011 | 0.018 | 0.60 | 0.90 |
 | NN5 / S4D | 0.015 | 0.023 | 0.68 | 1.0 |

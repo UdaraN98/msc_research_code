@@ -73,7 +73,7 @@ T4 detail:
 Legend: `[x]` done · `[~]` in progress · `[ ]` to do
 
 ### Running now
-- [~] Batch A: Mamba 2×2 on M5, O1/O2 × seeds 42/1/7. 15/24 done; seed 7 ends ≈ 22:45 on 8 Dec.
+- [x] Batch A: Mamba 2×2 on M5, O1/O2 × seeds 42/1/7. 24/24 done, 0 failed (22:58, 8 Dec). Final tables in `artifacts/stride_study/stride_study.md`.
 - [~] Batch C: clustered LSTM baseline. 5/6 done.
 
 ### Q1-strengthening additions
@@ -100,7 +100,7 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` to do
 - [ ] **5 seeds on the headline M5 cells** (add seeds 3 and 11). GPU, after the queue below.
 
 ### GPU queue (sequential; reordered after the 8 Dec review, see `REVIEW_RESPONSE.md`)
-1. [~] Batch A, seed 7 (last run: O2 s5_cov).
+1. [x] Batch A (complete, 8 Dec 22:58).
 2. [ ] Fast families (MLP, LSTM, S4D), M5 and NN5:
    - phase-aligned control `s7a_{cov,nocov}` (`train.grid_anchor: end`);
    - count- and step-matched `s5_cov_cm`, `s7_cov_cm`, `s5_nocov_cm`;
@@ -175,7 +175,7 @@ To do:
   - Across-seed SD of the stride-7 covariate effect: 0.145 off-phase → 0.008 on-phase.
   - **The stride penalty is entirely off-phase; Cor. 1's sharp prediction is confirmed.**
 - **Dispersion (seed = unit).**
-  - M5 Mamba: SD ratio 11.6 (perm. p = 0.05, the minimum).
+  - M5 Mamba: SD ratio 11.8 (perm. p = 0.05, the minimum).
   - NN5 MLP/LSTM/S4D: ratio < 1.
   - So seed dependence is permitted, not universal; the claims are reworded.
 - **Fixes:**
