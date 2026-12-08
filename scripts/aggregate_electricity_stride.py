@@ -1,57 +1,61 @@
 """
-Aggregate the electricity stride study (hourly UCI load, P = 24).
+Aggregate a flat-dataset stride study: electricity (hourly UCI load, P = 24,
+the default) or NN5 (daily ATM withdrawals, P = 7, --dataset nn5).
 
-Reads per-run outputs (READ-ONLY) of scripts/train_electricity.py from
+Reads per-run outputs (READ-ONLY) of scripts/train_electricity.py or
+scripts/train_nn5.py (both scripts/issue_study.py) from
 
     <root>/<model>/<origin>/<cell>/seed_<seed>/
         stage1_summary.json      written last: its presence marks a run complete
-        issue_hours.csv          one row per issue hour h = 0..23
+        issue_<unit>s.csv        one row per issue time (unit: hour | day)
         <model>_forecasts.csv    series_id, issue_time, date, step, point_forecast
 
-cells s{24,12,8,25,23}_{nocov,cov}, and writes to --out (markdown tracked,
-CSVs git-ignored):
+cells s{24,12,8,25,23}_{nocov,cov} (electricity) or s{7,5,8,14}_{nocov,cov}
+(NN5), and writes to --out (markdown tracked, CSVs git-ignored):
 
   runs.csv            (a) every completed run
   cells.csv           (b) mean +- std over seeds per (model, origin, cell)
-  dose_response.csv   (c) error vs g = gcd(stride, 24) per model, with and
+  dose_response.csv   (c) error vs g = gcd(stride, P) per model, with and
                           without covariates, pooled over (origin, seed)
   trained_untrained.csv (d) error on trained vs untrained issue phases per cell
-  shift_match.csv     (e) fraction of issue hours whose fingerprint shift is the
+  shift_match.csv     (e) fraction of issue times whose fingerprint shift is the
                           one the aliasing offset predicts, per cell
   paired_effects.csv  (f) paired contrasts within (model, origin, seed):
-                          s24 - s25 and s24 - s23 (phase-locked vs coprime) at
+                          phase-locked (s = P) minus each coprime stride at
                           each covariate setting, and cov - nocov at each stride
   pooled_effects.csv  (f) each contrast pooled over (origin, seed)
-  electricity_stride.md  all of the above
+  <dataset>_stride.md  all of the above
 
-Error metric: mean_rmsse, the headline of train_electricity.py (mean over
-clients of RMSSE pooled over all 24 issue hours x 24 steps; scale = in-sample
-one-step naive error on train).  MAE relative to seasonal naive is reported
-alongside.  Lower is better throughout; delta < 0 means the first-named cell
-is better.
+Error metric: mean_rmsse, the headline of the run (mean over series of RMSSE
+pooled over all issue times x horizon steps; scale = in-sample one-step naive
+error on train).  MAE relative to seasonal naive is reported alongside.
+Lower is better throughout; delta < 0 means the first-named cell is better.
 
-Uncertainty for (f): paired CLUSTER bootstrap over clients
-------------------------------------------------------------
-Because mean_rmsse is a mean over clients of per-client RMSSE, the paired
-difference of two runs on the same clients is exactly
+Uncertainty for (f): paired CLUSTER bootstrap over series
+-----------------------------------------------------------
+Because mean_rmsse is a mean over series of per-series RMSSE, the paired
+difference of two runs on the same series is exactly
 
     delta = mean_i [ RMSSE_A(i) - RMSSE_B(i) ],
 
-so resampling clients (with replacement, the same draw for both runs) gives a
-bootstrap of the reported metric difference itself, and each client keeps all
-of its 24 issue hours x 24 steps together.  Issue hours are NOT resampled:
-consecutive issue hours forecast 23 of the same 24 target hours, so they are
-far from independent and an issue-hour bootstrap would overstate the
-information in one test day.  The per-client RMSSEs are recomputed from the
-forecast CSVs and the electricity data (same split and scale as the run) and
-must reproduce the summary's mean_rmsse to --tol.  Like the M5 aggregator's
-day bootstrap, this captures sampling noise for fixed trained models;
-training-seed variance enters through the pooled table (paired_delta_summary
-over origin x seed).  As a descriptive check that needs no data,
-n_hours_first_better counts the issue hours (of 24, from issue_hours.csv)
-at which the first-named cell has the lower per-issue-hour mean_rmsse.
-Without the data (--no-data, or the data cannot be loaded) the deltas are
-still reported, without CIs.
+so resampling series (with replacement, the same draw for both runs) gives a
+bootstrap of the reported metric difference itself, and each series keeps
+all of its issue times x steps together.  Issue times are NOT resampled:
+consecutive ones forecast H - 1 of the same H targets, so they are far from
+independent and an issue-time bootstrap would overstate the information in
+one test window.  The per-series RMSSEs are recomputed from the forecast CSVs
+and the data (same split and scale as the run) and must reproduce the
+summary's mean_rmsse to --tol.  Like the M5 aggregator's day bootstrap, this
+captures sampling noise for fixed trained models; training-seed variance
+enters through the pooled table (paired_delta_summary over origin x seed).
+As a descriptive check that needs no data, n_<unit>s_first_better counts the
+issue times (from issue_<unit>s.csv) at which the first-named cell has the
+lower per-issue-time mean_rmsse.  Without the data (--no-data, or the data
+cannot be loaded) the deltas are still reported, without CIs.
+
+Output column names carry the unit (electricity: n_issue_hours,
+n_trained_issue_hours, n_hours_first_better, n_hours; NN5: ..._days), so the
+electricity tables are unchanged.
 
 Partial batches are fine: a run counts once its stage1_summary.json exists;
 contrasts need both cells in the same (model, origin, seed).
@@ -59,6 +63,7 @@ contrasts need both cells in the same (model, origin, seed).
 Usage:
   python scripts/aggregate_electricity_stride.py           # main checkout's runs
   python scripts/aggregate_electricity_stride.py --n-boot 500 --no-data
+  python scripts/aggregate_electricity_stride.py --dataset nn5
 """
 from __future__ import annotations
 
@@ -69,6 +74,7 @@ import re
 import sys
 from math import gcd
 from pathlib import Path
+from typing import Callable, NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -76,42 +82,133 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from m5_baselines.data import electricity as E  # noqa: E402
+from m5_baselines.data import nn5 as NN  # noqa: E402
 from m5_baselines.evaluation.metrics import _rmsse_single  # noqa: E402
 from m5_baselines.evaluation.significance import paired_delta_summary  # noqa: E402
 from m5_baselines.evaluation.study_io import REPO_ROOT, main_checkout_root  # noqa: E402
 
 log = logging.getLogger('aggregate_electricity_stride')
 
-PERIOD = E.PERIOD                  # 24
-STRIDES = (24, 12, 8, 25, 23)      # the cell design (configs/elec_stride_*.yaml)
 ORIGIN_RE = re.compile(r'^O\d+$')
 CELL_RE = re.compile(r'^s(\d+)_(nocov|cov)$')
 SEED_RE = re.compile(r'^seed_(-?\d+)$')
 
 
-def _effects():
+class Spec(NamedTuple):
+    """One dataset's design: period, cells, issue-time unit, data access, prose.
+
+    A NamedTuple rather than a dataclass: tests load this script with
+    importlib without registering it in sys.modules, which @dataclass needs.
+    """
+    name: str
+    title: str
+    period: int
+    horizon: int
+    strides: tuple          # every cell stride (configs/<prefix><cell>.yaml)
+    locked: int             # the phase-locked stride (= period)
+    coprime: tuple          # strides the locked one is contrasted with
+    unit: str               # 'hour' | 'day'
+    series: str             # what a series is called in prose ('clients', 'ATMs')
+    raw_dir: str
+    load: Callable          # (n, raw_dir, processed_dir) -> long frame
+    split: Callable         # (long, origin) -> (train, val, test, sp)
+    intro: str              # markdown: what the data and the evaluation are
+    design: str             # markdown: which phases each cell's stride trains
+
+    # names that carry the unit
+    @property
+    def n_issue(self):
+        return f'n_issue_{self.unit}s'
+
+    @property
+    def n_trained(self):
+        return f'n_trained_issue_{self.unit}s'
+
+    @property
+    def issue_col(self):
+        return f'issue_{self.unit}'
+
+    @property
+    def issue_csv(self):
+        return f'issue_{self.unit}s.csv'
+
+    @property
+    def n_first_better(self):
+        return f'n_{self.unit}s_first_better'
+
+    @property
+    def n_units(self):
+        return f'n_{self.unit}s'
+
+
+ELECTRICITY = Spec(
+    name='electricity', title='Electricity', period=E.PERIOD, horizon=E.HORIZON,
+    strides=(24, 12, 8, 25, 23), locked=24, coprime=(25, 23), unit='hour',
+    series='clients', raw_dir=E.RAW_DIR,
+    load=lambda n, raw, proc: E.load_electricity(n_clients=n, raw_dir=raw,
+                                                 processed_dir=proc),
+    split=lambda long, origin: E.split_electricity(long, origin, E.HORIZON),
+    intro=('Hourly UCI electricity, P = 24, 24-hour-ahead forecasts issued from every '
+           'hour of the test day (scripts/train_electricity.py). mean_rmsse = mean over '
+           'clients of RMSSE pooled over all 24 issue hours; mae_rel_snaive = pooled MAE '
+           '/ seasonal-naive MAE (< 1 beats seasonal naive). Lower is better.'),
+    design=('g = gcd(s, 24) ends training contexts on 24/g of the 24 hour-of-day phases '
+            '(phase_coverage = 1/g): s24 (g 24) trains one phase, s12 two, s8 three, the '
+            'coprime s25 / s23 (g 1) all 24.'),
+)
+
+NN5 = Spec(
+    name='nn5', title='NN5', period=NN.PERIOD, horizon=NN.HORIZON,
+    strides=(7, 5, 8, 14), locked=7, coprime=(5, 8), unit='day',
+    series='ATMs', raw_dir=NN.RAW_DIR,
+    load=lambda n, raw, proc: NN.load_nn5(n_series=n, raw_dir=raw, processed_dir=proc),
+    split=lambda long, origin: NN.split_nn5(long, origin, NN.HORIZON),
+    intro=('NN5 daily ATM cash withdrawals (111 UK ATMs), P = 7, 28-day-ahead forecasts '
+           'issued from every day of the test week (scripts/train_nn5.py). mean_rmsse = '
+           'mean over ATMs of RMSSE pooled over all 7 issue days; mae_rel_snaive = '
+           'pooled MAE / seasonal-naive (lag 7) MAE (< 1 beats seasonal naive). Lower '
+           'is better.'),
+    design=('g = gcd(s, 7) ends training contexts on 7/g of the 7 weekday phases '
+            '(phase_coverage = 1/g): s7 and s14 (g 7) train one weekday (s14 with half '
+            'the windows), the coprime s5 / s8 (g 1) all 7.'),
+)
+
+SPECS = {s.name: s for s in (ELECTRICITY, NN5)}
+
+# Electricity names kept at module level (the defaults everywhere below).
+PERIOD = ELECTRICITY.period
+STRIDES = ELECTRICITY.strides
+
+
+def effects(spec: Spec = ELECTRICITY):
     """(name, label, cell_a, cell_b): delta = metric(cell_a) - metric(cell_b)."""
+    L = spec.locked
     out = []
     for cov in ('nocov', 'cov'):
-        for s in (25, 23):
+        for s in spec.coprime:
             out.append((f'locked_vs_s{s}_{cov}',
-                        f'phase-locked vs coprime, {cov}: s24_{cov} - s{s}_{cov}',
-                        f's24_{cov}', f's{s}_{cov}'))
-    for s in STRIDES:
+                        f'phase-locked vs coprime, {cov}: s{L}_{cov} - s{s}_{cov}',
+                        f's{L}_{cov}', f's{s}_{cov}'))
+    for s in spec.strides:
         out.append((f'cov_at_s{s}', f'covariate effect at stride {s}: s{s}_cov - s{s}_nocov',
                     f's{s}_cov', f's{s}_nocov'))
     return out
 
 
-EFFECTS = _effects()
+EFFECTS = effects(ELECTRICITY)
 
-RUN_COLS = ['model', 'origin', 'cell', 'stride', 'cov', 'g', 'seed', 'mean_rmsse',
+
+def run_cols(spec: Spec = ELECTRICITY):
+    return ['model', 'origin', 'cell', 'stride', 'cov', 'g', 'seed', 'mean_rmsse',
             'mae_rel_snaive', 'snaive_mean_rmsse', 'mean_rmsse_trained',
             'mean_rmsse_untrained', 'mae_rel_snaive_trained', 'mae_rel_snaive_untrained',
-            'n_trained_issue_hours', 'n_issue_hours', 'shift_match_frac',
+            spec.n_trained, spec.n_issue, 'shift_match_frac',
             'shift_match_frac_trained', 'shift_match_frac_untrained', 'best_epoch',
             'epochs_run', 'n_series', 'git_sha', 'train_minutes', 'run_dir',
-            'forecast_csv', 'issue_hours_csv']
+            'forecast_csv', 'issue_csv']
+
+
+RUN_COLS = run_cols(ELECTRICITY)
 
 
 # ── discovery ────────────────────────────────────────────────────────────────
@@ -132,7 +229,7 @@ def _num(v):
     return np.nan if v is None else v
 
 
-def discover_runs(root: Path) -> pd.DataFrame:
+def discover_runs(root: Path, spec: Spec = ELECTRICITY) -> pd.DataFrame:
     """One row per completed run (a stage1_summary.json that parses)."""
     rows = []
     root = Path(root)
@@ -158,26 +255,26 @@ def discover_runs(root: Path) -> pd.DataFrame:
                     'origin': origin, 'seed': seed}
         if recorded != expected:
             raise ValueError(f'{summ}: path says {expected}, summary says {recorded}')
-        if s.get('dataset', 'electricity') != 'electricity':
-            raise ValueError(f'{summ}: dataset is {s.get("dataset")!r}, not electricity')
+        if s.get('dataset', spec.name) != spec.name:
+            raise ValueError(f'{summ}: dataset is {s.get("dataset")!r}, not {spec.name}')
         fc = summ.parent / f'{model}_forecasts.csv'
-        ih = summ.parent / 'issue_hours.csv'
+        ih = summ.parent / spec.issue_csv
         rows.append({
             'model': model, 'origin': origin, 'cell': cell, 'stride': stride, 'cov': cov,
-            'g': gcd(stride, PERIOD), 'seed': seed,
+            'g': gcd(stride, spec.period), 'seed': seed,
             **{k: _num(s.get(k)) for k in (
                 'mean_rmsse', 'mae_rel_snaive', 'snaive_mean_rmsse', 'mean_rmsse_trained',
                 'mean_rmsse_untrained', 'mae_rel_snaive_trained', 'mae_rel_snaive_untrained',
-                'n_trained_issue_hours', 'n_issue_hours', 'shift_match_frac',
+                spec.n_trained, spec.n_issue, 'shift_match_frac',
                 'shift_match_frac_trained', 'shift_match_frac_untrained', 'best_epoch',
                 'epochs_run', 'n_series', 'train_minutes')},
             'git_sha': (s.get('git_sha') or '')[:12],
             'run_dir': str(summ.parent),
             'forecast_csv': str(fc) if fc.exists() else None,
-            'issue_hours_csv': str(ih) if ih.exists() else None,
+            'issue_csv': str(ih) if ih.exists() else None,
             '_clients': tuple(s.get('clients') or ()),
         })
-    df = pd.DataFrame(rows, columns=RUN_COLS + ['_clients'])
+    df = pd.DataFrame(rows, columns=run_cols(spec) + ['_clients'])
     return df.sort_values(['model', 'origin', 'cell', 'seed']).reset_index(drop=True)
 
 
@@ -202,9 +299,9 @@ def cell_table(runs: pd.DataFrame) -> pd.DataFrame:
 
 
 def dose_response(runs: pd.DataFrame) -> pd.DataFrame:
-    """(c) error vs g = gcd(stride, 24) per (model, cov), over (origin, seed).
+    """(c) error vs g = gcd(stride, P) per (model, cov), over (origin, seed).
 
-    phase_coverage = 1/g of the 24 hour-of-day phases end a training context.
+    phase_coverage = 1/g of the P phases end a training context.
     rel_to_coprime = mean_rmsse / the mean over this (model, cov)'s g = 1 runs.
     """
     if runs.empty:
@@ -225,18 +322,18 @@ def dose_response(runs: pd.DataFrame) -> pd.DataFrame:
             .reset_index(drop=True))
 
 
-def trained_untrained(runs: pd.DataFrame) -> pd.DataFrame:
+def trained_untrained(runs: pd.DataFrame, spec: Spec = ELECTRICITY) -> pd.DataFrame:
     """(d) error on trained vs untrained issue phases per (model, cell).
 
     Means over (origin, seed); a cell whose stride trains every phase (g = 1)
-    has no untrained issue hours (nan).  gap = untrained - trained.
+    has no untrained issue times (nan).  gap = untrained - trained.
     """
     if runs.empty:
         return pd.DataFrame(columns=['model', 'cell'])
     out = (runs.groupby(['model', 'cell'], sort=True)
            .agg(stride=('stride', 'first'), cov=('cov', 'first'), g=('g', 'first'),
                 n_runs=('seed', 'size'),
-                n_trained_issue_hours=('n_trained_issue_hours', 'mean'),
+                **{spec.n_trained: (spec.n_trained, 'mean')},
                 rmsse_trained=('mean_rmsse_trained', 'mean'),
                 rmsse_untrained=('mean_rmsse_untrained', 'mean'),
                 mae_rel_trained=('mae_rel_snaive_trained', 'mean'),
@@ -248,7 +345,7 @@ def trained_untrained(runs: pd.DataFrame) -> pd.DataFrame:
 
 
 def shift_match(runs: pd.DataFrame) -> pd.DataFrame:
-    """(e) fraction of issue hours whose best_shift matches the predicted offset."""
+    """(e) fraction of issue times whose best_shift matches the predicted offset."""
     if runs.empty:
         return pd.DataFrame(columns=['model', 'cell'])
     return (runs.groupby(['model', 'cell'], sort=True)
@@ -261,23 +358,22 @@ def shift_match(runs: pd.DataFrame) -> pd.DataFrame:
             .reset_index())
 
 
-# ── per-client errors and the paired bootstrap ──────────────────────────────
+# ── per-series errors and the paired bootstrap ──────────────────────────────
 
 class DataCache:
-    """Per origin: client -> train history (RMSSE scale) and the test actuals."""
+    """Per origin: series -> train history (RMSSE scale) and the test actuals."""
 
-    def __init__(self, raw_dir, processed_dir, n_clients: int):
+    def __init__(self, raw_dir, processed_dir, n_clients: int, spec: Spec = ELECTRICITY):
         self.raw_dir, self.processed_dir, self.n_clients = raw_dir, processed_dir, n_clients
+        self.spec = spec
         self._long = None
         self._c: dict[str, dict] = {}
 
     def get(self, origin: str) -> dict:
         if origin not in self._c:
             if self._long is None:
-                self._long = E.load_electricity(n_clients=self.n_clients,
-                                                raw_dir=self.raw_dir,
-                                                processed_dir=self.processed_dir)
-            tr, _, te, _ = E.split_electricity(self._long, origin, E.HORIZON)
+                self._long = self.spec.load(self.n_clients, self.raw_dir, self.processed_dir)
+            tr, _, te, _ = self.spec.split(self._long, origin)
             train = {k: g.sort_values('date')['sales'].to_numpy(float)
                      for k, g in tr.groupby('id')}
             self._c[origin] = {'train': train,
@@ -287,10 +383,10 @@ class DataCache:
 
 
 def per_client_rmsse(forecast_csv: str, data: dict) -> pd.Series:
-    """RMSSE per client pooled over all its (issue time, step) rows.
+    """RMSSE per series pooled over all its (issue time, step) rows.
 
-    Same quantity train_electricity.py averages into mean_rmsse
-    (flat_metrics.scores_from_rows): per-client RMSE over every forecast row,
+    Same quantity the run averages into mean_rmsse
+    (flat_metrics.scores_from_rows): per-series RMSE over every forecast row,
     scaled by the in-sample one-step naive error on train.
     """
     p = pd.read_csv(forecast_csv, usecols=['series_id', 'date', 'point_forecast'],
@@ -306,7 +402,7 @@ def per_client_rmsse(forecast_csv: str, data: dict) -> pd.Series:
 
 
 def score_runs(runs: pd.DataFrame, cache: DataCache | None, tol: float = 1e-6):
-    """Per-client RMSSE per run, checked against the summary's mean_rmsse.
+    """Per-series RMSSE per run, checked against the summary's mean_rmsse.
 
     Returns (runs + mean_rmsse_recomputed / abs_diff, {run index: Series}).
     """
@@ -322,7 +418,7 @@ def score_runs(runs: pd.DataFrame, cache: DataCache | None, tol: float = 1e-6):
             continue
         pc = per_client_rmsse(r['forecast_csv'], cache.get(r['origin']))
         if r['_clients'] and tuple(sorted(r['_clients'])) != tuple(pc.index):
-            raise ValueError(f'{r["run_dir"]}: forecast clients differ from the summary')
+            raise ValueError(f'{r["run_dir"]}: forecast series differ from the summary')
         m = float(pc.mean())
         runs.at[i, 'mean_rmsse_recomputed'] = m
         if not pd.isna(r['mean_rmsse']):
@@ -337,9 +433,9 @@ def score_runs(runs: pd.DataFrame, cache: DataCache | None, tol: float = 1e-6):
 
 def paired_bootstrap(a: pd.Series, b: pd.Series, n_boot: int = 2000, seed: int = 0,
                      alpha: float = 0.05) -> dict:
-    """Paired cluster bootstrap over clients of mean_i(a_i - b_i).
+    """Paired cluster bootstrap over series of mean_i(a_i - b_i).
 
-    a, b: per-client errors of two runs (same clients).  Same p-value
+    a, b: per-series errors of two runs (same series).  Same p-value
     convention as significance.wrmsse_delta_test.
     """
     if not a.index.equals(b.index):
@@ -354,33 +450,33 @@ def paired_bootstrap(a: pd.Series, b: pd.Series, n_boot: int = 2000, seed: int =
             'p_value': float(min(p, 1.0)), 'n_clients': len(d)}
 
 
-def _hours_first_better(ih_a, ih_b):
-    """Issue hours (of those both tables have) where run A's mean_rmsse < run B's."""
+def _first_better(ih_a, ih_b, col: str):
+    """Issue times (of those both tables have) where run A's mean_rmsse < run B's."""
     if not (ih_a and ih_b):
         return np.nan, np.nan
-    a = pd.read_csv(ih_a, usecols=['issue_hour', 'mean_rmsse']).set_index('issue_hour')
-    b = pd.read_csv(ih_b, usecols=['issue_hour', 'mean_rmsse']).set_index('issue_hour')
+    a = pd.read_csv(ih_a, usecols=[col, 'mean_rmsse']).set_index(col)
+    b = pd.read_csv(ih_b, usecols=[col, 'mean_rmsse']).set_index(col)
     j = a.join(b, lsuffix='_a', rsuffix='_b', how='inner')
     return int((j['mean_rmsse_a'] < j['mean_rmsse_b']).sum()), len(j)
 
 
 def paired_effects(runs: pd.DataFrame, per_client: dict, n_boot: int = 2000,
-                   boot_seed: int = 0) -> pd.DataFrame:
-    """(f) every EFFECTS contrast available within each (model, origin, seed)."""
+                   boot_seed: int = 0, spec: Spec = ELECTRICITY) -> pd.DataFrame:
+    """(f) every effects(spec) contrast available within each (model, origin, seed)."""
     rows = []
     for (model, origin, seed), grp in runs.groupby(['model', 'origin', 'seed'], sort=True):
         by_cell = {r['cell']: i for i, r in grp.iterrows()}
-        for name, label, ca, cb in EFFECTS:
+        for name, label, ca, cb in effects(spec):
             if ca not in by_cell or cb not in by_cell:
                 continue
             ia, ib = by_cell[ca], by_cell[cb]
             ra, rb = runs.loc[ia], runs.loc[ib]
-            nb, nh = _hours_first_better(ra['issue_hours_csv'], rb['issue_hours_csv'])
+            nb, nh = _first_better(ra['issue_csv'], rb['issue_csv'], spec.issue_col)
             row = {'model': model, 'origin': origin, 'seed': seed, 'effect': name,
                    'contrast': label,
                    'delta_summary': float(ra['mean_rmsse'] - rb['mean_rmsse']),
                    'delta_mae_rel': float(ra['mae_rel_snaive'] - rb['mae_rel_snaive']),
-                   'n_hours_first_better': nb, 'n_hours': nh}
+                   spec.n_first_better: nb, spec.n_units: nh}
             if ia in per_client and ib in per_client and \
                     per_client[ia].index.equals(per_client[ib].index):
                 t = paired_bootstrap(per_client[ia], per_client[ib], n_boot, boot_seed)
@@ -392,13 +488,13 @@ def paired_effects(runs: pd.DataFrame, per_client: dict, n_boot: int = 2000,
             rows.append(row)
     cols = ['model', 'origin', 'seed', 'effect', 'contrast', 'delta', 'ci_low', 'ci_high',
             'p_value', 'n_clients', 'delta_summary', 'delta_mae_rel',
-            'n_hours_first_better', 'n_hours']
+            spec.n_first_better, spec.n_units]
     return pd.DataFrame(rows, columns=cols)
 
 
-def pooled_effects(eff: pd.DataFrame) -> pd.DataFrame:
+def pooled_effects(eff: pd.DataFrame, spec: Spec = ELECTRICITY) -> pd.DataFrame:
     rows = []
-    order = {e[0]: k for k, e in enumerate(EFFECTS)}
+    order = {e[0]: k for k, e in enumerate(effects(spec))}
     for (model, effect), g in eff.groupby(['model', 'effect']):
         s = paired_delta_summary(g['delta'].tolist())
         sig = g['p_value'] < 0.05
@@ -426,78 +522,80 @@ def _md(df: pd.DataFrame, floatfmt='.4f') -> str:
     return df.to_markdown(index=False, floatfmt=floatfmt) + '\n'
 
 
-def write_markdown(path: Path, runs, cells, dose, tu, sm, eff, pooled, meta: dict):
+def write_markdown(path: Path, runs, cells, dose, tu, sm, eff, pooled, meta: dict,
+                   spec: Spec = ELECTRICITY):
     shas = sorted(set(runs['git_sha'])) if not runs.empty else []
     boot = meta['bootstrap']
-    L = ['# Electricity stride study: aggregated results', '',
+    P, U, H, S = spec.period, spec.unit, spec.horizon, spec.series
+    S1 = S[:-1] if S.endswith('s') else S   # singular: 'client', 'ATM'
+    n_iss = P                       # issue times per test window = one per phase
+    dflag = '' if spec is ELECTRICITY else f' --dataset {spec.name}'
+    L = [f'# {spec.title} stride study: aggregated results', '',
          f'Source: `{meta["root"]}` ({len(runs)} completed runs; code SHA(s) '
          f'{", ".join(f"`{s}`" for s in shas) or "n/a"}).',
-         f'Regenerate: `python scripts/aggregate_electricity_stride.py --n-boot '
+         f'Regenerate: `python scripts/aggregate_electricity_stride.py{dflag} --n-boot '
          f'{meta["n_boot"]}`.', '',
-         'Hourly UCI electricity, P = 24, 24-hour-ahead forecasts issued from every '
-         'hour of the test day (scripts/train_electricity.py). mean_rmsse = mean over '
-         'clients of RMSSE pooled over all 24 issue hours; mae_rel_snaive = pooled MAE '
-         '/ seasonal-naive MAE (< 1 beats seasonal naive). Lower is better.', '']
+         spec.intro, '']
     if boot:
-        L += [f'Per-client RMSSEs were recomputed from every forecast CSV and match the '
-              f'run summaries to max |diff| = {meta["max_abs_diff"]:.1e} (tolerance '
-              f'{meta["tol"]:.0e}).', '']
+        L += [f'Per-{S1} RMSSEs were recomputed from every '
+              f'forecast CSV and match the run summaries to max |diff| = '
+              f'{meta["max_abs_diff"]:.1e} (tolerance {meta["tol"]:.0e}).', '']
     else:
         L += [f'**No bootstrap**: {meta.get("no_boot_reason", "data not loaded")}. '
               'Deltas below are from the run summaries, without CIs.', '']
     L += ['## (a) Runs', '',
           _md(runs[['model', 'origin', 'cell', 'g', 'seed', 'mean_rmsse', 'mae_rel_snaive',
-                    'mean_rmsse_trained', 'mean_rmsse_untrained', 'n_trained_issue_hours',
+                    'mean_rmsse_trained', 'mean_rmsse_untrained', spec.n_trained,
                     'shift_match_frac', 'best_epoch', 'epochs_run', 'git_sha']]),
           '## (b) Mean ± std over seeds', '',
           'Per (model, origin, cell); std is the sample std (ddof 1), nan with one seed.', '',
           _md(cells),
-          '## (c) Dose-response: error vs g = gcd(stride, 24)', '',
+          f'## (c) Dose-response: error vs g = gcd(stride, {P})', '',
           'Pooled over (origin, seed) per model and covariate setting. A stride with '
-          'g = gcd(s, 24) ends training contexts on 24/g of the 24 hour-of-day phases '
-          '(phase_coverage = 1/g): s24 (g 24) trains one phase, s12 two, s8 three, the '
-          'coprime s25 / s23 (g 1) all 24. rel_to_coprime = mean_rmsse / the g = 1 '
+          + spec.design + ' rel_to_coprime = mean_rmsse / the g = 1 '
           'mean for the same model and covariate setting.', '',
           _md(dose),
           '## (d) Trained vs untrained issue phases', '',
-          'Per (model, cell), means over (origin, seed). An issue hour is trained when '
+          f'Per (model, cell), means over (origin, seed). An issue {U} is trained when '
           'its context ends on a phase some training context ended on; rmsse_gap = '
-          'untrained - trained. g = 1 cells train every phase (no untrained hours).', '',
+          f'untrained - trained. g = 1 cells train every phase (no untrained {U}s).', '',
           _md(tu),
           '## (e) Fingerprint shift matches the predicted offset', '',
-          'Fraction of the 24 issue hours whose all-client phase fingerprint '
-          '(best_shift) equals -expected_offset (mod 24), the rotation a purely '
-          'positional model would show; means over (origin, seed). On trained hours the '
-          'prediction is shift 0.', '',
+          f'Fraction of the {n_iss} issue {U}s whose all-{S1} '
+          'phase fingerprint (best_shift) equals -expected_offset (mod '
+          f'{P}), the rotation a purely positional model would show; means over (origin, '
+          f'seed). On trained {U}s the prediction is shift 0.', '',
           _md(sm),
           '## (f) Paired effects', '',
           'Within each (model, origin, seed). delta = mean_rmsse(first) - '
           'mean_rmsse(second); < 0: the first-named cell is better. '
-          + ('CI and p: paired cluster bootstrap over clients '
-             f'({meta["n_boot"]} resamples; each client keeps all 24 issue hours; issue '
-             'hours are not resampled because consecutive ones share 23 of 24 target '
-             'hours). It captures client sampling noise for fixed trained models; seed '
-             'variance enters through the pooled table. '
+          + (f'CI and p: paired cluster bootstrap over {S} '
+             f'({meta["n_boot"]} resamples; each {S1} keeps '
+             f'all {n_iss} issue {U}s; issue {U}s are not resampled because consecutive '
+             f'ones share {H - 1} of {H} target {U}s). It captures {S1} '
+             'sampling noise for fixed trained models; seed variance enters through the '
+             'pooled table. '
              if boot else 'No CIs (no data). ')
-          + 'n_hours_first_better: issue hours (of n_hours) where the first cell has the '
-          'lower per-issue-hour mean_rmsse (descriptive). delta_mae_rel: the same '
+          + f'{spec.n_first_better}: issue {U}s (of {spec.n_units}) where the first cell '
+          f'has the lower per-issue-{U} mean_rmsse (descriptive). delta_mae_rel: the same '
           'contrast on mae_rel_snaive.', '',
           _md(eff[['model', 'origin', 'seed', 'effect', 'delta', 'ci_low', 'ci_high',
-                   'p_value', 'delta_mae_rel', 'n_hours_first_better', 'n_hours']]),
+                   'p_value', 'delta_mae_rel', spec.n_first_better, spec.n_units]]),
           '### Pooled across (origin, seed)', '',
           'paired_delta_summary: n_negative = pairs with delta < 0; exact two-sided '
           'sign test; Wilcoxon only for n >= 6. n_sig_pos / n_sig_neg = pairs whose '
           'bootstrap p < 0.05 in each direction.', '',
           _md(pooled.drop(columns=[c for c in ('contrast',) if c in pooled.columns])),
-          'Contrasts: ' + '; '.join(f'`{n}` = {lab}' for n, lab, _, _ in EFFECTS) + '.', '']
+          'Contrasts: ' + '; '.join(f'`{n}` = {lab}' for n, lab, _, _ in effects(spec))
+          + '.', '']
     path.write_text('\n'.join(L))
 
 
 # ── main ─────────────────────────────────────────────────────────────────────
 
-def _default_raw_dir() -> Path:
-    local = REPO_ROOT / E.RAW_DIR
-    return local if local.exists() else main_checkout_root() / E.RAW_DIR
+def _default_raw_dir(spec: Spec = ELECTRICITY) -> Path:
+    local = REPO_ROOT / spec.raw_dir
+    return local if local.exists() else main_checkout_root() / spec.raw_dir
 
 
 def _rel_label(path: Path) -> str:
@@ -509,25 +607,29 @@ def _rel_label(path: Path) -> str:
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
-    ap.add_argument('--root',
-                    default=str(main_checkout_root() / 'artifacts' / 'stride' / 'electricity'))
-    ap.add_argument('--out', default=str(REPO_ROOT / 'artifacts' / 'stride_study' / 'electricity'))
+    ap.add_argument('--dataset', default='electricity', choices=sorted(SPECS))
+    ap.add_argument('--root', default=None,
+                    help='run tree (default: the main checkout\'s artifacts/stride/<dataset>)')
+    ap.add_argument('--out', default=None,
+                    help='output dir (default: artifacts/stride_study/<dataset>)')
     ap.add_argument('--n-boot', type=int, default=2000)
     ap.add_argument('--boot-seed', type=int, default=0)
     ap.add_argument('--raw-dir', default=None,
-                    help='UCI download (default: this tree\'s data/raw/electricity, else '
+                    help='raw download (default: this tree\'s data/raw/<dataset>, else '
                          'the main checkout\'s)')
     ap.add_argument('--processed-dir', default=str(REPO_ROOT / E.PROCESSED_DIR),
-                    help='where the hourly parquet cache lives / is built')
+                    help='where the parquet cache lives / is built')
     ap.add_argument('--no-data', action='store_true',
-                    help='skip the per-client recomputation and bootstrap CIs')
+                    help='skip the per-series recomputation and bootstrap CIs')
     ap.add_argument('--tol', type=float, default=1e-6)
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format='%(asctime)s  %(levelname)s  %(message)s')
+    spec = SPECS[args.dataset]
 
-    root, out = Path(args.root), Path(args.out)
-    runs = discover_runs(root)
-    log.info(f'{len(runs)} completed runs under {root}')
+    root = Path(args.root or main_checkout_root() / 'artifacts' / 'stride' / spec.name)
+    out = Path(args.out or REPO_ROOT / 'artifacts' / 'stride_study' / spec.name)
+    runs = discover_runs(root, spec)
+    log.info(f'{len(runs)} completed {spec.name} runs under {root}')
     if runs.empty:
         log.warning('nothing to aggregate')
         return 1
@@ -537,34 +639,36 @@ def main(argv=None):
         reason = '--no-data'
     else:
         n = int(np.nanmax(runs['n_series'])) if runs['n_series'].notna().any() else 0
-        cache = DataCache(args.raw_dir or _default_raw_dir(), args.processed_dir, n)
+        cache = DataCache(args.raw_dir or _default_raw_dir(spec), args.processed_dir, n, spec)
         try:
             cache.get(runs['origin'].iloc[0])
         except (FileNotFoundError, ValueError) as e:
-            log.warning(f'electricity data unavailable ({e}); no bootstrap CIs')
-            cache, reason = None, f'electricity data unavailable ({type(e).__name__})'
+            log.warning(f'{spec.name} data unavailable ({e}); no bootstrap CIs')
+            cache, reason = None, f'{spec.name} data unavailable ({type(e).__name__})'
     runs, per_client = score_runs(runs, cache, tol=args.tol)
     max_diff = float(runs['abs_diff'].max()) if runs['abs_diff'].notna().any() else float('nan')
 
     cells = cell_table(runs)
     dose = dose_response(runs)
-    tu = trained_untrained(runs)
+    tu = trained_untrained(runs, spec)
     sm = shift_match(runs)
-    eff = paired_effects(runs, per_client, n_boot=args.n_boot, boot_seed=args.boot_seed)
-    pooled = pooled_effects(eff)
+    eff = paired_effects(runs, per_client, n_boot=args.n_boot, boot_seed=args.boot_seed,
+                         spec=spec)
+    pooled = pooled_effects(eff, spec)
 
     out.mkdir(parents=True, exist_ok=True)
-    runs.drop(columns=['run_dir', 'forecast_csv', 'issue_hours_csv', '_clients']).to_csv(
+    runs.drop(columns=['run_dir', 'forecast_csv', 'issue_csv', '_clients']).to_csv(
         out / 'runs.csv', index=False)
     for name, df in (('cells', cells), ('dose_response', dose), ('trained_untrained', tu),
                      ('shift_match', sm), ('paired_effects', eff),
                      ('pooled_effects', pooled)):
         df.to_csv(out / f'{name}.csv', index=False)
-    write_markdown(out / 'electricity_stride.md', runs, cells, dose, tu, sm, eff, pooled,
+    md = out / f'{spec.name}_stride.md'
+    write_markdown(md, runs, cells, dose, tu, sm, eff, pooled,
                    {'root': _rel_label(root), 'n_boot': args.n_boot,
                     'bootstrap': cache is not None, 'no_boot_reason': reason,
-                    'max_abs_diff': max_diff, 'tol': args.tol})
-    log.info(f'wrote {out}/electricity_stride.md (+ CSVs)')
+                    'max_abs_diff': max_diff, 'tol': args.tol}, spec)
+    log.info(f'wrote {md} (+ CSVs)')
     with pd.option_context('display.width', 200, 'display.max_columns', 20):
         print(dose.to_string(index=False))
         if not pooled.empty:
