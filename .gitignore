@@ -56,6 +56,10 @@ artifacts/baselines/
 # symlink would show up as untracked and dirty the tree the runner refuses.
 data/raw/electricity
 
+# NN5 download from Zenodo record 4656117 (m5_baselines/data/nn5.py). Same
+# no-trailing-slash rule as above: the runner symlinks it into frozen worktrees.
+data/raw/nn5
+
 # Per-run outputs of scripts/rerun_baseline.py (CSVs, Lightning logs).
 # Findings are committed in artifacts/audit/BASELINE_AUDIT.md.
 artifacts/audit/*/
