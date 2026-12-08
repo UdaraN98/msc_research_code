@@ -116,7 +116,7 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` to do
 ### Writing
 - [x] Thesis Ch. 2 (background), Ch. 3 (framework), Ch. 4 (baselines and SSMs), Ch. 6 (reconciliation), Ch. 7 (reproducibility).
 - [x] Thesis Ch. 4: corrected LSTM numbers and the dev-origin comparison table. Mamba and LightGBM trade places across O1/O2, so the claim is parity.
-- [ ] Thesis Ch. 5 (stride aliasing): from paper §3–§6, after results.
+- [~] Thesis Ch. 5 (stride aliasing): drafted with provisional numbers; electricity/remedies/families/O3 to add after the freeze.
 - [ ] Thesis Ch. 1, 8, 9: after the freeze.
 - [x] Paper outline (`paper/OUTLINE.md`).
 - [~] Paper LaTeX draft (`paper/main.tex`):
@@ -131,6 +131,19 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` to do
 - [ ] Prune old `.worktrees/` (keep the one a running batch uses).
 
 ---
+
+## 2a. Seed dependence of the covariate effect (M5, 8 Dec, 23/24 runs)
+
+The covariate effect at stride 7 **flips sign with the seed**:
+- seed 42: +0.268 (O1) / +0.225 (O2), significantly worse;
+- seed 1: +0.233 / +0.199, significantly worse;
+- seed 7: −0.064 / −0.062, significantly better.
+
+At stride 5 it is −0.23 to −0.28 on every pair. This is exactly Prop. 2's prediction: not identified under aliasing, identified when coprime. NN5 (MLP/LSTM/S4D, all 144 runs done) agrees: aliased strides stay ≈ 1.1 with or without covariates, coprime ≈ 0.6.
+
+**Headline claim (F4, final form):** under stride aliasing the effect of calendar covariates is not identified by the data; it varies across seeds from harmful to helpful. With a coprime stride it is consistently beneficial. Covariates never repair aliasing.
+
+Written into paper (abstract, §3, §5 results) and thesis Ch. 5 (new).
 
 ## 2b. Early NN5 result (MLP, 48 runs, 8 Dec)
 
