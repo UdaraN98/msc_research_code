@@ -19,6 +19,10 @@
 #   RESUME=1 ./scripts/run_stride_study.sh                  # skip completed runs
 #   ORIGINS=O3 CELLS="s7_nocov s5_cov" ./scripts/run_stride_study.sh   # Day-10 unseal
 #   MODEL=lstm_global CELLS="s7_cov s5_cov" ./scripts/run_stride_study.sh  # batch B
+#   MODEL=lstm_global CELLS="s7r_nocov s7r_cov s7u_nocov s7u_cov" \
+#       ./scripts/run_stride_study.sh                   # remedy comparison
+#   MODEL=mlp_global CELLS="s1_nocov s1_cov" ./scripts/run_stride_study.sh
+#       (stride 1: fast families only, 7x the windows of s7)
 #
 # MODEL (batch B) picks the network family passed to train_stage1.py --model:
 # mamba_global (default) | s4_global | lstm_global | mlp_global.  Output root:

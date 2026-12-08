@@ -22,7 +22,15 @@ CELLS = {
     's8_nocov': (8, False, None), 's8_cov': (8, True, None),
     's14_nocov': (14, False, None), 's14_cov': (14, True, None),
     's5_cov_cm': (5, True, 232275), 's7_cov_cm': (7, True, 232275),
+    # remedy comparison (train.sampling)
+    's7r_nocov': (7, False, None), 's7r_cov': (7, True, None),
+    's7u_nocov': (7, False, None), 's7u_cov': (7, True, None),
+    's1_nocov': (1, False, None), 's1_cov': (1, True, None),
 }
+# train.sampling per cell; absent = the default grid
+SAMPLING = {'s7r_nocov': 'random_offset', 's7r_cov': 'random_offset',
+            's7u_nocov': 'uniform', 's7u_cov': 'uniform',
+            's1_nocov': 'grid', 's1_cov': 'grid'}
 
 
 def _load(cell):
@@ -39,6 +47,7 @@ def test_cell_design(cell):
     assert c['train'].get('max_windows') == mw
     assert c['future_covariates']['enabled'] is cov
     assert c['inference']['phase_aligned'] is False
+    assert c['train'].get('sampling', 'grid') == SAMPLING.get(cell, 'grid')
     # one fixed epoch budget for every family the runner can select
     for fam in FAMILIES:
         assert c['models'][fam]['epochs'] == 10, (cell, fam)
@@ -68,3 +77,20 @@ def test_runner_keeps_mamba_layout():
     assert 'ROOT="${ART}/${MODEL}"' in src
     assert 'dir="${ROOT}/${O}/${C}/seed_${SEED}"' in src
     assert '--model "$MODEL"' in src
+
+
+def test_remedy_cells_differ_from_s7_only_in_sampling():
+    """s7r / s7u are s7 with another train.sampling; nothing else changes."""
+    for cov in ('nocov', 'cov'):
+        base = _load(f's7_{cov}')
+        for r in ('s7r', 's7u'):
+            c = _load(f'{r}_{cov}')
+            assert c['train'].pop('sampling') == SAMPLING[f'{r}_{cov}']
+            assert c == base, (r, cov)
+
+
+def test_stride1_cells_are_marked_fast_families_only():
+    for cov in ('nocov', 'cov'):
+        txt = (ROOT / 'configs' / f'stride_s1_{cov}.yaml').read_text()
+        assert 'FAST FAMILIES ONLY (MLP/LSTM/S4D)' in txt
+        assert '7x the windows of s7' in txt
