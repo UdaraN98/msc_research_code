@@ -184,6 +184,20 @@ To do:
   - 0.357 → 0.390 is +9%;
   - the DM disagreement is reframed via the per-level breakdown (item levels 6% apart, store total 2×).
 
+**NN5 on-phase vs off-phase (8 Dec, 23:30).**
+- On NN5 the start-anchored stride-7 grid already ends on the test-week Monday (offset 0), so the `s7a` cells are byte-identical to `s7`. That is a coincidence of series length, not a bug.
+- The all-issue-day evaluation already contains the contrast:
+
+| Family | s7: trained day | s7: other 6 days | s5 no-cov | s5 cov |
+|---|---|---|---|---|
+| MLP | 0.614 / 0.613 (cov) | 1.142 / 1.102 | 0.640 | 0.601 |
+| LSTM | 0.615 / 0.617 | 1.195 / 1.201 | 0.854 | 0.621 |
+| S4D | 0.634 / 0.615 | 1.208 / 1.168 | 0.870 | 0.620 |
+
+- The M5 result replicates on a second dataset with 3 more families: on-phase, stride 7 matches or beats coprime stride 5. The penalty is entirely off-phase.
+- On the trained day, the covariate effect is ≈ 0 for every family.
+- To do: put this in paper §5 (NN5) and thesis Ch. 5.
+
 ## 3. Risks
 
 - **Partial aliasing on real data** (covariates harmful when 1 < g < P) is shown only synthetically. The electricity smoke run hinted that covariates *hold* the phase at stride 8. This is the main risk to F4.

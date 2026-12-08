@@ -227,6 +227,20 @@ of recency, which biases against the aligned model.
 - Reframes the risk as a **deployment** risk: retrained weekly but forecasting
   daily (6 of 7 origins off-phase), or backtests without retraining.
 
+### NN5 replication of the on-phase/off-phase contrast
+- On NN5 the start-anchored stride-7 grid already ends on the test-week Monday (offset 0), so the `s7a` cells are byte-identical to `s7`. That is a coincidence of series length, not a bug.
+- The all-issue-day evaluation already contains the contrast:
+
+| Family | s7: trained day | s7: other 6 days | s5 no-cov | s5 cov |
+|---|---|---|---|---|
+| MLP | 0.614 / 0.613 (cov) | 1.142 / 1.102 | 0.640 | 0.601 |
+| LSTM | 0.615 / 0.617 | 1.195 / 1.201 | 0.854 | 0.621 |
+| S4D | 0.634 / 0.615 | 1.208 / 1.168 | 0.870 | 0.620 |
+
+- The M5 result replicates on a second dataset with 3 more families: on-phase, stride 7 matches or beats coprime stride 5. The penalty is entirely off-phase.
+- On the trained day, the covariate effect is ≈ 0 for every family.
+- To do: put this in paper §5 (NN5) and thesis Ch. 5.
+
 ### Dispersion with the seed as the unit (new, 8 Dec; review point 3)
 
 O1 and O2 reuse seeds, so the independent units are 3 seeds, not 6 pairs.
