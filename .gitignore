@@ -63,3 +63,7 @@ data/raw/nn5
 # Per-run outputs of scripts/rerun_baseline.py (CSVs, Lightning logs).
 # Findings are committed in artifacts/audit/BASELINE_AUDIT.md.
 artifacts/audit/*/
+
+# RunPod / cloud runs (scripts/cloud/)
+artifacts/stride_cuda/
+logs/
