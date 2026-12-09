@@ -218,6 +218,20 @@ To do:
   - SD ratios are 13.8 / 16.4 (perm. p = 0.005); sign flips in both.
   - So the effect is **dataset-dependent (M5 yes, all 3 families; NN5 no), not family-dependent.**
 
+## 2e. Interim cloud results (9 Dec, 11:00; pooled Mac + CUDA, devices verified identical)
+
+- **Electricity, MLP: partial aliasing on real data, confirmed.** Mean RMSSE over all 24 issue hours:
+  - g = 1 (s23, s25): 0.66
+  - g = 8: 0.665 / 0.709 (no-cov / cov)
+  - g = 12: 0.731 / 0.782
+  - g = 24: 0.941 / 0.978
+  - Trained issue hours stay at 0.61–0.66 for every g (on-phase is fine); untrained hours degrade with g.
+  - Covariates make every aliased cell worse (+0.04 to +0.05) and do nothing at g = 1. This is the synthetic partial-aliasing result, now on real data.
+- **NN5, 10 seeds:** covariate effect at s7 ≈ 0 with SD ≈ 0.012 in all families. No seed dependence on NN5, confirmed.
+- **M5 seed dependence:** MLP (4 seeds) SD ratio 13.7, p = 0.001; LSTM 16.4, p = 0.005; Mamba 11.8.
+- **New Mamba seeds 3 and 11:** s7_nocov 1.405 / 1.372 (same failure).
+- **S4D on M5 without covariates** stays a day off-phase even at coprime stride 8 (shift −1, WRMSSE ≈ 1.04). Coprime is necessary but not sufficient for S4D without covariates.
+
 ## 3. Risks
 
 - **Partial aliasing on real data** (covariates harmful when 1 < g < P) is shown only synthetically. The electricity smoke run hinted that covariates *hold* the phase at stride 8. This is the main risk to F4.
