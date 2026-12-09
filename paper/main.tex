@@ -603,8 +603,46 @@ MLP, LSTM and S4D.}
 held-back window and baselines.}
 
 \section{Detecting stride aliasing}
-\todo{Audit CLI; anchoring caveat (Darts); library-defaults table; prevalence
-evidence (research\_notes/Stride aliasing prevalence).}
+
+The phase fingerprint locates a rotation but has no null distribution. We
+therefore test whether forecast error depends on the phase of the issue time,
+from forecasts issued at every phase (\code{phase\_stratified\_test} and
+\code{control\_calibrated\_test} in \code{m5\_baselines/phase\_lock.py}).
+
+\paragraph{A single model is not enough.} Per-issue losses are centred within
+each seasonal cycle, and residue labels are rotated cyclically within cycles,
+which preserves serial correlation. Three statistics are used: the ANOVA share
+of variance; a coset scan, which needs no knowledge of the stride and searches
+every residue set some stride could train on; and, when the trained set is
+known, the one-sided contrast ``untrained minus trained''. On synthetic data
+this within-model test does not hold its size: correctly trained coprime models
+are themselves slightly phase-dependent (relative dispersion about 0.004,
+against 0.02--0.15 under aliasing), so it rejects 15--46\% of them at the 5\%
+level.
+
+\paragraph{Calibrating against controls.} The working test compares the suspect
+model's phase dependence with that of coprime-stride controls of the same
+family on the same data, exchanging run labels within strata. On the synthetic
+grid (100 replicates per $(P, g)$, 19 controls each) its size at $g = 1$ is
+0.03--0.07, and its power is 1.00 at every $g > 1$ for $P = 7, 12, 24$,
+including partial aliasing and a single cycle of issue times. The coset scan
+recovers the trained phase set and $g$ in every aliased replicate.
+
+\paragraph{On NN5.} With the trained set known, a lower confidence bound on the
+untrained-minus-trained shift separates the cells cleanly: at least 0.44 RMSSE
+for every aliased cell, at most 0.01 for coprime ones. Blind, the coset scan
+picks the trained weekday in every aliased cell. The exact control-based test
+is too strict on real data, because two coprime strides already differ
+detectably; a relevance margin is needed, and the black-box ratio bound
+separates most but not all cells (S4D without covariates overlaps).
+
+\paragraph{Practical recipe.} Issue forecasts from every phase; if the training
+stride and anchoring are known, report the bound on the untrained-minus-trained
+contrast; otherwise compare the model's phase dependence with a coprime-stride
+control of the same family.
+
+\todo{Library-defaults table and prevalence evidence (research\_notes/Stride
+aliasing prevalence); anchoring caveat (Darts).}
 
 \section{Recommendations and limitations}
 \paragraph{Recommendations.}

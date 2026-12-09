@@ -117,7 +117,7 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` to do
 - [x] `scripts/covariate_dispersion.py`: seed-level dispersion, SD ratio, permutation test.
 - [x] `train.grid_anchor: end` + `s7a` configs + tests; `stride_s5_nocov_cm`.
 - [x] `best_shift_mod7` in the run summary (shifts wrap mod 7).
-- [ ] **Phase-stratified detection test** (`predict_at` from P consecutive issue days, permutation null over residues), calibrated for size/power on synthetic data; audit N-BEATS and the clustered LSTM with it.
+- [x] **Phase-stratified detection test** (merged 8f874a1; `artifacts/detection/`). Within-model test over-rejects (coprime models are slightly phase-dependent); control-calibrated test: size 0.03–0.07, power 1.00 for all g > 1 (P = 7, 12, 24). NN5: known-set contrast bound ≥ 0.44 aliased vs ≤ 0.01 coprime; blind coset scan finds the trained weekday in every aliased cell. Was: (`predict_at` from P consecutive issue days, permutation null over residues), calibrated for size/power on synthetic data; audit N-BEATS and the clustered LSTM with it.
 - [ ] Optional ablation: zero-init the per-slot biases; does the M5 seed dependence shrink?
 - [ ] Look for M5 d_1942–1969 labels (MOFC site); otherwise report O3 as previously seen.
 - [ ] `refs.bib`: connectedness (Bose; Searle 1987; Weeks & Williams 1964; AKM 1999), verified.
