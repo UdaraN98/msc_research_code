@@ -226,14 +226,28 @@ To do:
   - g = 12: 0.731 / 0.782
   - g = 24: 0.941 / 0.978
   - Trained issue hours stay at 0.61–0.66 for every g (on-phase is fine); untrained hours degrade with g.
-  - Covariates make every aliased cell worse (+0.04 to +0.05) and do nothing at g = 1. This is the synthetic partial-aliasing result, now on real data.
+  - Covariates make every aliased cell worse (+0.04 to +0.05) and do nothing at g = 1. **Superseded (see 2f):** the LSTM shows the opposite sign at g = 12, 24, so "covariates make partial aliasing worse" is MLP-specific.
 - **NN5, 10 seeds:** covariate effect at s7 ≈ 0 with SD ≈ 0.012 in all families. No seed dependence on NN5, confirmed.
 - **M5 seed dependence:** MLP (4 seeds) SD ratio 13.7, p = 0.001; LSTM 16.4, p = 0.005; Mamba 11.8.
 - **New Mamba seeds 3 and 11:** s7_nocov 1.405 / 1.372 (same failure).
 - **S4D on M5 without covariates** stays a day off-phase even at coprime stride 8 (shift −1, WRMSSE ≈ 1.04). Coprime is necessary but not sufficient for S4D without covariates.
 
+## 2f. Paper and thesis updated (9 Dec, afternoon; pooled Mac + CUDA, 28 duplicate runs agree to ≤ 2e-4)
+
+- **M5, four families** (paper `tab:m5-families`, `tab:m5-dispersion`; thesis `tab:stride-families`, `tab:stride-dispersion`).
+  - The training-time aligned control (s7a) is the best no-cov cell in every family (0.58–0.62, better than stride 1) and ties coprime with covariates (0.56–0.59).
+  - Across-seed SD of the s7 covariate effect is 0.16–0.28 vs 0.007–0.016 at s5 (ratios 14–27; perm. p = 0.004 for MLP/LSTM). Aligned: 0.006–0.018.
+  - Covariates hurt 13/18 seeds at s7 (sign p = 0.10): no consistent direction.
+  - S4D caveat: weak without covariates at every coprime stride (0.82–1.03); written up.
+- **Electricity, MLP and LSTM, 3 seeds × 2 origins** (paper §5.6 `tab:elec`; thesis `tab:stride-elec`).
+  - On trained hours, aliased ≤ coprime on the same hours at every g.
+  - Off-phase error grows with g (LSTM 0.745 / 0.999 / 1.195 at g = 8/12/24 vs 0.72).
+  - The covariate sign under aliasing is family-dependent: MLP +0.04–0.05, LSTM −0.06–0.07 at g ≥ 12. On-phase ≈ 0 (SD ≤ 0.005).
+- **NN5, 10 seeds:** tables updated. The off-phase covariate SD is 0.009–0.013, the same order as coprime (ratios 0.3–2.2). "Ratio below 1" is no longer stated.
+- **Still to fold in:** Mamba seeds 3/11 at s5 and aligned O2, S4D seeds 3/11, electricity S4D (1 seed so far) and Mamba, remedies.
+
 ## 3. Risks
 
-- **Partial aliasing on real data** (covariates harmful when 1 < g < P) is shown only synthetically. The electricity smoke run hinted that covariates *hold* the phase at stride 8. This is the main risk to F4.
+- **Partial aliasing on real data:** now shown on electricity (MLP, LSTM). F4 ("covariates make partial aliasing worse") holds for the MLP and the synthetic MLP only. The robust claim is that the off-phase covariate effect is unidentified (sign varies by seed on M5, by family on electricity).
 - **Scope.** The GPU queue above is ≈ 4–5 days of continuous compute. Items 6–7 may slip past the 13 Dec freeze into the pre-submission phase (Jan–Feb 2027).
 - **Novelty.** Same-group follow-up work by Saleem et al. (they list LSTM/TCN/Transformer as future work) could pre-empt the deep-model angle. The SSM/M5 and covariate angles are safer.
