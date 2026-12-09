@@ -198,6 +198,26 @@ To do:
 - On the trained day, the covariate effect is ≈ 0 for every family.
 - To do: put this in paper §5 (NN5) and thesis Ch. 5.
 
+## 2d. M5 fast families (9 Dec, 07:40; MLP and LSTM complete, S4D running)
+
+| Cell (mean WRMSSE, 6 runs) | MLP | LSTM |
+|---|---|---|
+| s7 no-cov / cov | 1.221 / 1.381 | 1.391 / 1.510 |
+| **s7 aligned (grid_anchor end)** no-cov / cov | **0.580 / 0.565** | **0.584 / 0.564** |
+| s5 no-cov / cov | 0.762 / 0.576 | 0.741 / 0.571 |
+| s8 no-cov / cov | 0.779 / 0.590 | 0.764 / 0.587 |
+| s1 no-cov / cov | 0.734 / 0.568 | 0.707 / 0.550 |
+| s5 count-matched no-cov / cov | 0.780 / 0.575 | 0.779 / 0.591 |
+| s7 count-matched cov | 1.335 | 1.553 |
+
+- **Shifts.** s7_nocov is −2 in all 12 runs.
+- **Training-time aligned control.** It replicates the inference-time result. On-phase stride 7 is the best no-covariate model and ties the best covariate model.
+- **Count matching** changes nothing, so the penalty is not a data-volume effect.
+- **Seed dependence on M5 replicates in MLP and LSTM.**
+  - Across-seed SD of the s7 covariate effect is 0.18 / 0.20 vs 0.013 / 0.012 coprime.
+  - SD ratios are 13.8 / 16.4 (perm. p = 0.005); sign flips in both.
+  - So the effect is **dataset-dependent (M5 yes, all 3 families; NN5 no), not family-dependent.**
+
 ## 3. Risks
 
 - **Partial aliasing on real data** (covariates harmful when 1 < g < P) is shown only synthetically. The electricity smoke run hinted that covariates *hold* the phase at stride 8. This is the main risk to F4.
