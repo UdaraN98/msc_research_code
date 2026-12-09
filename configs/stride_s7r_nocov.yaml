@@ -1,0 +1,41 @@
+# Stride study (paper, remedy comparison) — s7r_nocov: stride 7, sampling random_offset, covariates nocov.
+#
+# Remedy comparison: stride 7 (g = 7) with each series' grid shifted by its
+# own random offset in [0, 7) (train.sampling: random_offset).  Every series
+# still trains ONE weekday phase, but the phase differs across series, so the
+# population covers all seven.  Tests whether population-level phase
+# diversity is enough to break the positional shortcut.  Window count per
+# series = s7's (+-1).
+# Compare against the 2x2 cells s7_* / s5_*: same held-out val split, a
+# FIXED 10-epoch budget for every family, no early stopping (see
+# configs/stride_s5_cov.yaml for why it was dropped).  Window-start draws
+# are seeded from the run seed (SSMGlobalBase._sampling_rng).
+# Run per origin/seed:
+#   uv run python scripts/train_stage1.py --model lstm_global \
+#       --config configs/stride_s7r_nocov.yaml --origin O1 --seed 42 \
+#       --artifacts-dir artifacts/stride/lstm_global/O1/s7r_nocov/seed_42
+# or the batch: MODEL=lstm_global CELLS="s7r_nocov s7r_cov" ./scripts/run_stride_study.sh
+train:
+  autocast: false
+  compile:  false
+  stride:   7
+  sampling: random_offset
+  holdout_val: true
+  early_stopping:
+    enabled: false
+models:
+  # Same fixed budget for every family (scripts/train_stage1.py --model).
+  mamba_global:
+    epochs: 10
+  s4_global:
+    epochs: 10
+  lstm_global:
+    epochs: 10
+  mlp_global:
+    epochs: 10
+  patchtst_global:
+    epochs: 10
+future_covariates:
+  enabled: false
+inference:
+  phase_aligned: false

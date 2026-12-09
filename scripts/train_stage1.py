@@ -41,6 +41,7 @@ from m5_baselines.models.future_covariates import SOURCE_COLS as FC_SOURCE_COLS
 from m5_baselines.models.lstm_global import LSTMGlobalModel
 from m5_baselines.models.mamba_global import MambaGlobalModel
 from m5_baselines.models.mlp_global import MLPGlobalModel
+from m5_baselines.models.patchtst_global import PatchTSTGlobalModel
 from m5_baselines.models.s4_global import S4GlobalModel
 from m5_baselines.models.ssm_base import set_seed
 from m5_baselines.provenance import git_sha, write_manifest
@@ -105,6 +106,7 @@ MODELS = {
     's4_global':    S4GlobalModel,
     'lstm_global':  LSTMGlobalModel,
     'mlp_global':   MLPGlobalModel,
+    'patchtst_global': PatchTSTGlobalModel,
 }
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s  %(levelname)s  %(message)s')
@@ -174,7 +176,7 @@ def main():
                  f'-> {100*n_agg/(n_agg+n_bottom_series):.1f}% of series')
 
     m = MODELS[args.model](config)
-    log.info(f'model={args.model}  stride={m.stride}  max_windows={m.max_windows}  future_covariates={m.future_cov_enabled}  '
+    log.info(f'model={args.model}  stride={m.stride}  sampling={m.sampling}  max_windows={m.max_windows}  future_covariates={m.future_cov_enabled}  '
              f'epochs={m.epochs}  phase_aligned={m.phase_aligned_predict}  '
              f'include_aggregates={args.include_aggregates}')
 
@@ -234,6 +236,7 @@ def main():
                'origin': days.origin,
                'test_days': [days.test_days[0], days.test_days[-1]],
                'holdout_val': m.holdout_val,
+               'sampling': m.sampling,
                'max_windows': m.max_windows,
                'n_windows': m.n_windows_,
                'n_windows_before_cap': m.n_windows_total_,
@@ -243,6 +246,9 @@ def main():
                'val_curve': [round(v, 6) for v in m.val_curve_],
                'train_minutes': round(mins, 2),
                'corr_shift0': round(c0, 4), 'best_shift': kb,
+               # kb scans -6..6 over a 28-day window, so +4 and -3 are the same
+               # weekly rotation; report it on {-3..3} too (review, 8 Dec).
+               'best_shift_mod7': ((kb + 3) % 7) - 3,
                'corr_best': round(cb, 4)},
               open(summary_path, 'w'), indent=2)
     log.info(f'Summary → {summary_path}')

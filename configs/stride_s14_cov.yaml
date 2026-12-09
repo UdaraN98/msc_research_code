@@ -39,6 +39,8 @@ models:
     epochs: 10
   mlp_global:
     epochs: 10
+  patchtst_global:
+    epochs: 10
 future_covariates:
   enabled: true
 inference:

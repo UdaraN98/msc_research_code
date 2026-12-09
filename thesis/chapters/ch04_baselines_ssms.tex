@@ -57,7 +57,9 @@ ended before the validation window. Its 28 forecasts therefore covered the
 validation period, 29 to 56 days ahead, but were scored against the test
 period. The offset is a whole number of weeks, so the weekly pattern stayed in
 phase and nothing looked wrong. The corrected model forecasts from the end of
-the validation window, as every other model does. Its result is pending, and the
+the validation window, as every other model does. On the development windows its
+corrected WRMSSE is $0.824 \pm 0.005$ (O1) and $0.764 \pm 0.015$ (O2)
+(Table~\ref{tab:dev-origins}); its final-window result follows the freeze. The
 June figure of 0.760 is retained below only as a record.
 
 \paragraph{N-BEATS.} The interpretable N-BEATS
@@ -116,7 +118,8 @@ Clustered LSTM (misaligned)   & 0.760 & 0.730 & 0.739 & 0.767 & 0.804 \\
 \caption{Baselines on CA\_1, final window. Level columns are RMSSE; ``Items''
 is the bottom level. LightGBM and the clustered LSTM are single runs. N-BEATS
 reports the mean and range over seeds 42, 1 and 7 (0.751, 0.740, 0.881).
-The clustered LSTM's corrected result is pending (TODO: batch C).}
+The clustered LSTM's corrected final-window result is pending (TODO: after the
+freeze); its development-window results are in Table~\ref{tab:dev-origins}.}
 \label{tab:baselines}
 \end{table}
 
@@ -254,6 +257,53 @@ engineered features, including the rolling demand statistics that dominate its
 own feature-importance ranking. Mamba reads only an item's sales history and
 the calendar.
 
+\subsection{On the development windows}
+
+The comparison above uses the final window only. Table~\ref{tab:dev-origins}
+repeats it on the two development windows of Table~\ref{tab:origins}, where every
+model is retrained with the training data ending before each window. Mamba here
+is the stride-study configuration of Chapter~5: stride~5 with covariates, a
+fixed 10 epochs, and no oversampled aggregate series. It is therefore slightly
+less tuned than the final-window model above.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lcc}
+\toprule
+Model & O1 (29 Feb -- 27 Mar 2016) & O2 (28 Mar -- 24 Apr 2016) \\
+\midrule
+Mamba, stride 5 + covariates & $0.582 \pm 0.011$ & $0.560 \pm 0.022$ \\
+LightGBM                     & $0.638 \pm 0.017$ & $\mathbf{0.485 \pm 0.023}$ \\
+ETS + MinTrace (corrected)   & 0.620 & 0.556 \\
+Clustered LSTM (corrected)   & $0.824 \pm 0.005$ & $0.764 \pm 0.015$ \\
+N-BEATS (corrected)          & $0.834 \pm 0.055$ & $0.796 \pm 0.060$ \\
+\bottomrule
+\end{tabular}
+\caption{WRMSSE on the development windows. Baselines are mean $\pm$ standard
+deviation over seeds 42, 1 and 7; ETS is deterministic. Paired tests in
+\code{artifacts/stride\_study/stride\_study.md}.}
+\label{tab:dev-origins}
+\end{table}
+
+Three points stand out.
+\begin{itemize}[noitemsep]
+  \item \textbf{The windows differ in difficulty.} Every model is more accurate on
+        O2 than on O1, and LightGBM's own score moves by 0.15 between them.
+  \item \textbf{Mamba and LightGBM trade places.} On O1 Mamba is ahead of
+        LightGBM for all three seeds, by 0.05 to 0.07, but no single difference
+        is significant ($p = 0.19$ to $0.42$). On O2 LightGBM is ahead for all
+        three seeds, by 0.07 to 0.08, and each difference is significant.
+        Pooled over the six pairs the mean difference is $+0.009$ (sign test
+        $p = 1.0$). The evidence supports parity on average, with LightGBM
+        better on the easier window, not a ranking.
+  \item \textbf{Mamba is clearly ahead of the deep baselines.} On every window and
+        seed, it is significantly more accurate than the corrected clustered
+        LSTM (by 0.19 to 0.26) and N-BEATS (by 0.16 to 0.31). It is level with
+        corrected exponential smoothing with MinTrace: ahead on five of six
+        pairs, none significant.
+\end{itemize}
+
 % ─────────────────────────────────────────────────────────────────────────────
 \section{Exploratory extensions not carried forward}
 
@@ -285,7 +335,9 @@ On CA\_1, a Mamba state space model that reads raw sales and fifteen calendar
 covariates reaches parity with a strong LightGBM model built on forty-eight
 engineered features ($0.491 \pm 0.004$ against $0.495$ WRMSSE). It is the most
 seed-stable result in the project. It ranks clearly ahead of corrected
-exponential smoothing with MinTrace (0.576) and N-BEATS (0.791). The clustered
-LSTM's corrected figure is pending. The state space models' poor first results came from how their
+exponential smoothing with MinTrace (0.576) and N-BEATS (0.791), and on the
+development windows it is significantly better than the corrected clustered
+LSTM and N-BEATS. Its advantage over LightGBM is not uniform: on the development
+windows the two trade places, so the defensible claim is parity. The state space models' poor first results came from how their
 training windows were sampled, not from the architecture. Chapter~5 studies that
 failure in its own right.

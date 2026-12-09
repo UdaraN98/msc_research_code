@@ -18,8 +18,35 @@ logger = logging.getLogger(__name__)
 os.environ.setdefault('PYTORCH_ENABLE_MPS_FALLBACK', '1')
 
 
+# Env var that forces the device for every SSMGlobalBase model (and, through
+# tests/conftest.py, hides MPS from the test suite).  Unset = the historical
+# cuda > mps > cpu choice.  Used to keep side jobs (smoke runs, inference
+# analyses) off the GPU while a batch is training on it.
+DEVICE_ENV = 'M5_DEVICE'
+_DEVICES = ('cpu', 'mps', 'cuda')
+
+
+def forced_device() -> 'str | None':
+    """The device named by $M5_DEVICE, or None when unset/empty."""
+    name = os.environ.get(DEVICE_ENV, '').strip().lower()
+    if not name:
+        return None
+    if name not in _DEVICES:
+        raise ValueError(f'{DEVICE_ENV}={name!r}; expected one of {_DEVICES}')
+    # Refuse rather than silently fall back to another device.
+    if name == 'cuda' and not torch.cuda.is_available():
+        raise RuntimeError(f'{DEVICE_ENV}=cuda but CUDA is not available')
+    if name == 'mps' and not torch.backends.mps.is_available():
+        raise RuntimeError(f'{DEVICE_ENV}=mps but MPS is not available')
+    return name
+
+
 def setup_device() -> torch.device:
-    """cuda > mps > cpu, matching the previous inline selection in ssm_base.py."""
+    """$M5_DEVICE if set; else cuda > mps > cpu (the previous inline selection
+    in ssm_base.py)."""
+    forced = forced_device()
+    if forced is not None:
+        return torch.device(forced)
     if torch.cuda.is_available():
         return torch.device('cuda')
     if torch.backends.mps.is_available():

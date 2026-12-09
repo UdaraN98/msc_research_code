@@ -1,0 +1,38 @@
+# Stride study (paper, remedy comparison) — s1_cov: stride 1, sampling grid, covariates cov.
+#
+# Remedy comparison: stride 1 (every window; g = 1, all phases).
+# FAST FAMILIES ONLY (MLP/LSTM/S4D); 7x the windows of s7, so it is not
+# budget-matched, and too costly for Mamba.
+# Compare against the 2x2 cells s7_* / s5_*: same held-out val split, a
+# FIXED 10-epoch budget for every family, no early stopping (see
+# configs/stride_s5_cov.yaml for why it was dropped).  Window-start draws
+# are seeded from the run seed (SSMGlobalBase._sampling_rng).
+# Run per origin/seed:
+#   uv run python scripts/train_stage1.py --model mlp_global \
+#       --config configs/stride_s1_cov.yaml --origin O1 --seed 42 \
+#       --artifacts-dir artifacts/stride/mlp_global/O1/s1_cov/seed_42
+# or the batch: MODEL=mlp_global CELLS="s1_nocov s1_cov" ./scripts/run_stride_study.sh
+train:
+  autocast: false
+  compile:  false
+  stride:   1
+  sampling: grid
+  holdout_val: true
+  early_stopping:
+    enabled: false
+models:
+  # Same fixed budget for every family (scripts/train_stage1.py --model).
+  mamba_global:
+    epochs: 10
+  s4_global:
+    epochs: 10
+  lstm_global:
+    epochs: 10
+  mlp_global:
+    epochs: 10
+  patchtst_global:
+    epochs: 10
+future_covariates:
+  enabled: true
+inference:
+  phase_aligned: false

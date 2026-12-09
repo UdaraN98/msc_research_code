@@ -21,7 +21,7 @@ import train_stage1  # noqa: E402
 from m5_baselines.models import ssm_base  # noqa: E402
 from m5_baselines.models.ssm_base import SSMGlobalBase  # noqa: E402
 
-MODELS = ['mamba_global', 's4_global', 'lstm_global', 'mlp_global']
+MODELS = ['mamba_global', 's4_global', 'lstm_global', 'mlp_global', 'patchtst_global']
 
 
 def test_choices_cover_every_family():
@@ -51,7 +51,8 @@ def workspace(tmp_path, monkeypatch):
             'models': {'mamba_global': {'d_model': 8, 'n_layers': 1, 'scan_mode': 'parallel'},
                        's4_global': {'d_model': 8, 'n_layers': 1},
                        'lstm_global': {'d_model': 8},
-                       'mlp_global': {'d_model': 8}}}
+                       'mlp_global': {'d_model': 8},
+                       'patchtst_global': {'d_model': 8, 'n_layers': 1}}}
     cell = {'train': {'stride': 5, 'holdout_val': True, 'max_windows': 60},
             'future_covariates': {'enabled': True}}
     (tmp_path / 'base.yaml').write_text(yaml.safe_dump(base))
@@ -82,5 +83,6 @@ def test_main_runs_every_model(workspace, monkeypatch, model):
     assert s['model'] == model
     assert s['epochs'] == 1 and s['epochs_run'] == 1
     assert s['max_windows'] == 60 and s['n_windows'] == 60
+    assert s['sampling'] == 'grid'
     assert s['n_windows_before_cap'] > 60
     assert s['best_shift'] in range(-6, 7)

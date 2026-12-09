@@ -23,6 +23,7 @@ from m5_baselines.models.future_covariates import (
 from m5_baselines.models.lstm_global import LSTMGlobalModel
 from m5_baselines.models.mamba_global import MambaGlobalModel
 from m5_baselines.models.mlp_global import MLPGlobalModel
+from m5_baselines.models.patchtst_global import PatchTSTGlobalModel
 from m5_baselines.models.s4_global import S4GlobalModel
 from m5_baselines.models.ssm_base import SEQ_LEN
 
@@ -100,7 +101,7 @@ class TestRegistry:
 
     def test_hourly(self):
         assert get_builder('hourly') is HourlyCovariates
-        assert set(COVARIATE_BUILDERS) == {'m5_daily', 'hourly'}
+        assert set(COVARIATE_BUILDERS) == {'m5_daily', 'hourly', 'daily'}
 
     def test_unknown_is_loud(self):
         with pytest.raises(ValueError, match='builder'):
@@ -114,7 +115,8 @@ class TestRegistry:
 
 
 FAMILIES = {'mamba_global': MambaGlobalModel, 's4_global': S4GlobalModel,
-            'lstm_global': LSTMGlobalModel, 'mlp_global': MLPGlobalModel}
+            'lstm_global': LSTMGlobalModel, 'mlp_global': MLPGlobalModel,
+            'patchtst_global': PatchTSTGlobalModel}
 
 
 def _cfg(name, builder='hourly', cov=True, stride=24):
