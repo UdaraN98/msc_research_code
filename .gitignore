@@ -65,5 +65,5 @@ data/raw/nn5
 artifacts/audit/*/
 
 # RunPod / cloud runs (scripts/cloud/)
-artifacts/stride_cuda/
+artifacts/stride_cuda*/
 logs/
