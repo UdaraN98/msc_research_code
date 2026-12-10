@@ -97,18 +97,18 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` to do
   - Cor. 1: off-phase forecasts depend on unconstrained constants.
 
   NB: the theory explains why the sign of the covariate effect is not fixed by data, not why it is negative. The mechanism analysis must supply that.
-- [ ] **5 seeds on the headline M5 cells** (add seeds 3 and 11). GPU, after the queue below.
+- [x] **5 seeds on the headline M5 cells** (add seeds 3 and 11).
 
 ### GPU queue (sequential; reordered after the 8 Dec review, see `REVIEW_RESPONSE.md`)
 1. [x] Batch A (complete, 8 Dec 22:58).
-2. [ ] Fast families (MLP, LSTM, S4D), M5 and NN5:
+2. [x] Fast families (MLP, LSTM, S4D), M5 and NN5:
    - phase-aligned control `s7a_{cov,nocov}` (`train.grid_anchor: end`);
    - count- and step-matched `s5_cov_cm`, `s7_cov_cm`, `s5_nocov_cm`;
    - stride 1 `s1_{cov,nocov}`;
    - plus the M5 2×2 + s8 for these families.
-3. [ ] More seeds on the headline cells: fast families to 10 seeds; Mamba to 5 (add 3, 11).
-4. [ ] Electricity all-hour evaluation (the only real-data partial-aliasing test). If it slips, restrict partial-aliasing claims to synthetic data.
-5. [ ] Remaining remedy cells (random offset, uniform).
+3. [x] More seeds on the headline cells: fast families to 10 seeds; Mamba to 5 (add 3, 11).
+4. [x] Electricity all-hour evaluation (the only real-data partial-aliasing test). If it slips, restrict partial-aliasing claims to synthetic data.
+5. [x] Remaining remedy cells (random offset, uniform). All families done 10 Dec.
 6. [ ] **Freeze, then open the held-back window** (headline cells + baselines).
 7. [ ] PatchTST only if time remains.
 
@@ -120,19 +120,21 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` to do
 - [x] **Phase-stratified detection test** (merged 8f874a1; `artifacts/detection/`). Within-model test over-rejects (coprime models are slightly phase-dependent); control-calibrated test: size 0.03–0.07, power 1.00 for all g > 1 (P = 7, 12, 24). NN5: known-set contrast bound ≥ 0.44 aliased vs ≤ 0.01 coprime; blind coset scan finds the trained weekday in every aliased cell. Was: (`predict_at` from P consecutive issue days, permutation null over residues), calibrated for size/power on synthetic data; audit N-BEATS and the clustered LSTM with it.
 - [ ] Optional ablation: zero-init the per-slot biases; does the M5 seed dependence shrink?
 - [ ] Look for M5 d_1942–1969 labels (MOFC site); otherwise report O3 as previously seen.
-- [ ] `refs.bib`: connectedness (Bose; Searle 1987; Weeks & Williams 1964; AKM 1999), verified.
+- [x] `refs.bib`: connectedness (Weeks & Williams 1964, DOI checked; Searle 1987; AKM 1999; Abowd et al. 2002). Cited after Prop. 2 in the paper and Ch. 5.
 
 ### Writing
 - [x] Thesis Ch. 2 (background), Ch. 3 (framework), Ch. 4 (baselines and SSMs), Ch. 6 (reconciliation), Ch. 7 (reproducibility).
 - [x] Thesis Ch. 4: corrected LSTM numbers and the dev-origin comparison table. Mamba and LightGBM trade places across O1/O2, so the claim is parity.
-- [~] Thesis Ch. 5 (stride aliasing): drafted with provisional numbers; electricity/remedies/families/O3 to add after the freeze.
-- [ ] Thesis Ch. 1, 8, 9: after the freeze.
+- [~] Thesis Ch. 5 (stride aliasing): all development results in, including electricity, remedies, families, library table and prevalence; O3 to add after the freeze.
+- [~] Thesis Ch. 1, 8, 9: drafted 10 Dec; O3 sentences marked `\todo`.
 - [x] Paper outline (`paper/OUTLINE.md`).
 - [~] Paper LaTeX draft (`paper/main.tex`):
   - [x] abstract (provisional), §3 theory, §4 design;
-  - [ ] results sections as batches land.
-- [ ] References to complete: Saleem et al. (co-authors), S-Mamba (authors).
-- [ ] First Overleaf compile of the thesis.
+  - [x] results sections (development origins);
+  - [x] introduction narrative, related work (§2), library-defaults table, anchoring and prevalence (§6), mechanism paragraph updated with seed 7 (10 Dec);
+  - [ ] O3 results after the freeze.
+- [x] References: Saleem et al. and S-Mamba authors completed. Entries with an `xverify` field in `refs.bib` (Brigato, TFB, Bi-Mamba+, Mamba4Cast, Time-MoE, TgDLF2.0) still need their author lists checked.
+- [ ] First Overleaf compile of the thesis and the paper (no local TeX on the Mac). The thesis now defines `\todo`.
 
 ### Housekeeping
 - [ ] Re-run the aggregators after each batch, and commit the tables.

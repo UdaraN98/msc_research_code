@@ -87,6 +87,14 @@ describes this moving-window scheme. The step between successive windows, the
 \emph{stride}, is usually one, but it is often increased to reduce the number of
 training windows and so the cost of training.
 
+Libraries differ in how they cut windows. N-BEATS samples a random forecast
+point from a recent part of each series~\citep{oreshkin2020nbeats}, and GluonTS
+draws training instances at random~\citep{alexandrov2020gluonts}.
+neuralforecast, Darts and PyTorch Forecasting cut windows on a regular grid
+whose step the user sets~\citep{olivares2022neuralforecast,herzen2022darts,beitner2020pytorchforecasting}.
+How the choice of sampling interacts with seasonality has received almost no
+attention (Section~\ref{sec:background-phase}).
+
 \subsection{Multi-step strategies}
 
 A model can produce an $H$-step forecast in two ways:
@@ -102,8 +110,11 @@ multiple-output strategies most accurate, and accuracy improved further when
 the seasonality was removed first.
 
 In a direct model, each output position is in effect its own predictor for a
-fixed lead time. Chapter~5 shows that this property is what makes a particular
-failure possible.
+fixed lead time. Most deep forecasters in current use have such a head, from
+the forking-sequence decoder of MQ-RNN~\citep{wen2017multi} to the linear and
+MLP heads of DLinear, PatchTST and TiDE~\citep{zeng2023transformers,nie2023patchtst,das2023tide}.
+Chapter~5 shows that this property is what makes a particular failure
+possible.
 
 \subsection{Known-future covariates}
 
@@ -113,9 +124,16 @@ forecasters feed these values to the model for each forecast step:
 \begin{itemize}[noitemsep]
   \item DeepAR~\citep{salinas2020deepar} adds day-of-week, month and age
         features to its recurrent inputs;
+  \item MQ-RNN~\citep{wen2017multi} passes them to every step of its
+        multi-horizon decoder;
   \item Temporal Fusion Transformers~\citep{lim2021temporal} treat known-future
-        inputs as a separate input type with their own selection mechanism.
+        inputs as a separate input type with their own selection mechanism;
+  \item N-BEATSx~\citep{olivares2023nbeatsx} and TiDE~\citep{das2023tide} add
+        them to fully connected forecasters.
 \end{itemize}
+On M5 such covariates matter more than the architecture: in the TSMixer study,
+a PatchTST model that sees only past sales scores 0.976 WRMSSE, while
+covariate-aware models score 0.64--0.79~\citep{chen2023tsmixer}.
 Calendar covariates are widely assumed to help. Whether they help in every
 training regime, and in particular when the training windows themselves
 restrict which calendar positions are seen, has not been examined.
@@ -163,8 +181,9 @@ sequential loop.
 \subsection{State space models for forecasting}
 
 State space layers have been applied to forecasting in several recent models,
-for example SpaceTime~\citep{zhang2023spacetime} and
-S-Mamba~\citep{wang2025smamba}. They are evaluated almost entirely on the
+for example SpaceTime~\citep{zhang2023spacetime}, S-Mamba~\citep{wang2025smamba},
+Bi-Mamba+~\citep{liang2024bimamba} and the zero-shot model
+Mamba4Cast~\citep{bhethanabhotla2024mamba4cast}. They are evaluated almost entirely on the
 standard long-horizon benchmarks: electricity, traffic, weather and the
 transformer temperature datasets. A search of this literature (see the
 literature report in the repository) found no state space model evaluated on
@@ -185,22 +204,52 @@ numbers of training windows.
 
 They show this for linear, tree-based and small neural forecasters, mostly on
 electricity load, and leave recurrent, convolutional and transformer models to
-future work. They give no account of \emph{how} the models fail. They also do not
-consider calendar covariates, and offer no way to detect the failure from a
-model's forecasts.
+future work. They also find that a model trained only on the phase at which it
+is later issued can beat one trained on every phase, and that the gcd rule
+fails for non-integer or drifting periods. They give no account of \emph{how}
+the models fail. They also do not consider calendar covariates, and offer no
+way to detect the failure from a model's forecasts.
+
+Their terms map directly onto the ones used here: their \emph{origin stride}
+is our stride $s$, their \emph{issue phase} is the phase at which a forecast
+context ends, and their \emph{phase support} is the set of phases reached in
+training.
 
 \paragraph{Aliasing.} The effect is a form of aliasing: sampling a periodic
 signal at an interval that shares a factor with its period reveals only part of
 the cycle. In deep learning, Zhang~\citep{zhang2019making} showed that strided
 subsampling inside convolutional networks breaks shift equivariance for the
-same reason.
+same reason. The analogy is loose. Stride aliasing removes phases from the
+training data; it does not fold one frequency onto another, as aliasing in
+signal processing does~\citep{oppenheim1997signals}. The term is kept because
+the cure is the same in spirit: a sampling interval that does not share a
+factor with the period.
 
 \paragraph{Shortcut learning.} Geirhos et al.~\citep{geirhos2020shortcut}
 describe \emph{shortcut learning}: a network relies on a cue that predicts the
 target perfectly on the training distribution but fails under a shift. Chapter~5
 argues that stride aliasing creates exactly such a cue, the position of an
 output within the forecast. Unlike most shortcuts, this one is produced by the
-training procedure rather than by the data.
+training procedure rather than by the data. A closely related idea is
+\emph{underspecification}~\citep{damour2022underspecification}: a training
+pipeline is underspecified when several predictors fit the training data
+equally well but behave differently when deployed.
+
+\paragraph{Connectedness.} Chapter~5 also uses a classical result from the
+analysis of two-way classifications. In an additive model with two factors,
+differences between the levels of a factor can be estimated only within
+connected sets of the design, the sets linked by observed
+combinations~\citep{weeks1964note,searle1987linear}. The same condition limits
+which worker and firm effects can be identified in matched employer--employee
+data~\citep{abowd1999high,abowd2002computing}. Applied to the output slots and
+calendar phases of a forecaster, it explains why covariate effects cannot be
+learned under aliasing.
+
+\paragraph{Prevalence.} Aliased training strides appear in published work and
+code, mostly implicitly, as ``one sample per day'' for hourly load or price
+data~\citep{lago2021forecasting,gao2022tgdlf,zhykoties2019deepar,emami2023buildingsbench}.
+Chapter~5 (Section~\ref{sec:stride-detection}) reviews the evidence and the
+defaults of six forecasting libraries.
 
 % ─────────────────────────────────────────────────────────────────────────────
 \section{Evaluating and comparing forecasts}
@@ -223,6 +272,10 @@ replaces it with a bootstrap of the exact metric difference, using a block
 bootstrap~\citep{kunsch1989jackknife} to respect dependence in time, and Holm's
 correction~\citep{holm1979simple} for multiple comparisons.
 
+\paragraph{Evaluation origins.} Forecasts are best evaluated from several
+origins rather than one~\citep{tashman2000out}, and ordinary cross-validation
+needs care when observations are serially dependent~\citep{bergmeir2012use}.
+
 \paragraph{Evaluation pitfalls.} Hewamalage et al.~\citep{hewamalage2023forecast}
 catalogue common errors in forecast evaluation by machine learning
 practitioners, covering how data are partitioned (fixed against rolling
@@ -231,7 +284,10 @@ non-stationarity. Two of their points recur in this thesis.
 Evaluating on a single origin risks tuning to that window. Evaluation origins
 must also be varied for a sampling problem to show up at all: if every test
 origin shares a phase with the training windows, the failure of
-Chapter~5 is never penalised.
+Chapter~5 is never penalised. More broadly, leakage between training and test
+data~\citep{kaufman2012leakage,kapoor2023leakage} and inconsistencies between
+benchmark pipelines~\citep{qiu2024tfb,brigato2025champions} show how a choice
+that looks innocuous can change a study's conclusions.
 
 % ─────────────────────────────────────────────────────────────────────────────
 \section{Gaps and research questions}

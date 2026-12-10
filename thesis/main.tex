@@ -22,6 +22,7 @@
 
 \onehalfspacing
 \newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
 
 \title{Selective State Space Models for Hierarchical Retail Demand Forecasting:\\
 Stride Aliasing, Calendar Covariates and Reconciliation}
@@ -32,15 +33,15 @@ Stride Aliasing, Calendar Covariates and Reconciliation}
 \maketitle
 \tableofcontents
 
-\chapter{Introduction}            % TODO: draft after the freeze
+\input{chapters/ch01_introduction}
 \input{chapters/ch02_background}
 \input{chapters/ch03_data_framework}
 \input{chapters/ch04_baselines_ssms}
 \input{chapters/ch05_stride_aliasing}
 \input{chapters/ch06_reconciliation}
 \input{chapters/ch07_reproducibility}
-\chapter{Discussion and Limitations}  % TODO
-\chapter{Conclusion}              % TODO
+\input{chapters/ch08_discussion}
+\input{chapters/ch09_conclusion}
 
 \bibliographystyle{plainnat}
 \bibliography{refs}

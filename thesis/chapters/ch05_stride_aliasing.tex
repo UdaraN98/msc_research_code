@@ -86,10 +86,15 @@ well:
   \item one that ignores its input and forecasts $\sigma(r + h)$ for output slot
         $h$, memorising the season by position.
 \end{itemize}
-Both attain the minimum training loss, and they agree on every training window
-(Proposition~1 of the accompanying paper; proof in Appendix~\todo{}). The
-training data cannot tell them apart: the problem is \emph{underspecified} in
-the sense of shortcut learning~\citep{geirhos2020shortcut}.
+Both attain the minimum training loss, and they agree on every training window.
+The argument is short. Given any information that fixes the phase of the
+origin, the conditional mean of $y_{e+h}$ is $\sigma((e+h) \bmod P)$, which
+minimises expected squared loss. On every training window the phase is $r$, so
+both forecasters output $\sigma(r + h)$ and both attain the minimum
+(Proposition~1 of the accompanying paper). The training data cannot tell them
+apart: the problem is \emph{underspecified}~\citep{damour2022underspecification},
+and the positional forecaster is a shortcut in the sense
+of~\citep{geirhos2020shortcut}.
 
 A direct multi-step head can represent the positional forecaster with its
 per-slot biases alone. If the network learns it, a forecast from phase
@@ -106,6 +111,10 @@ $b_h + v_{(e+h) \bmod P}$, a two-way additive model in (slot, phase).
 Training reveals only the (slot, phase) pairs that occur. Slot $h$ meets the
 phases $h + \Phi$, where $\Phi$ is the phase support. The pairs form a
 bipartite graph with $g$ connected components (Proposition~2 of the paper).
+This is the classical connectedness condition for two-way
+classifications~\citep{weeks1964note,searle1987linear}; what is specific here is
+that the components are the residue classes modulo $g$, so the stride alone
+fixes how many there are.
 \begin{itemize}[noitemsep]
   \item If $g = 1$, the graph is connected and the covariate effects are
         identified.
@@ -599,24 +608,74 @@ anchoring, predicts the rotation a positional model would produce. A fingerprint
 that matches the prediction identifies the failure without retraining. Both are
 available as a command-line audit (\code{scripts/audit\_phase.py}).
 
-\paragraph{How common is it?} None of six major forecasting libraries uses an
-aliased stride by default. Several make one easy to reach:
+\paragraph{Library defaults.} The window-sampling code of six open-source
+libraries was read at their current releases (Table~\ref{tab:stride-libraries}).
+None uses an aliased stride by default, and none relates the stride to the
+seasonal period in its documentation; Darts warns only that a stride ``might
+introduce bias in the forecasts''. The risk comes through options and tuning:
 \begin{itemize}[noitemsep]
-  \item the automatic tuners of neuralforecast search a stride equal to the
-        horizon in 30 of 36 model classes;
-  \item a commercial service recommends stride 7 to target a weekday;
+  \item the automatic tuners of neuralforecast search a stride in $\{1, h\}$ in
+        30 of 36 model classes, so with $h = 7$ on daily data or $h = 24$ on
+        hourly data half the sampled configurations are fully aliased;
+  \item tsai's \code{stride=None} means non-overlapping windows, which alias
+        whenever the window length is a multiple of the period;
+  \item the Vertex AI documentation recommends stride 7 to ``limit forecasting
+        to a single day of the week''~\citep{vertexai2026forecasting};
   \item one foundation-model fine-tuning tool uses non-overlapping windows by
-        default.
+        default~\citep{shi2025timemoe}.
 \end{itemize}
-A search of published work and code found twelve verified cases of models
-trained with an aliased stride, eight of them in energy forecasting. They
-include a widely copied PyTorch DeepAR implementation that uses a stride of 24
-on hourly data, and retail Kaggle solutions whose training origins all fall on
-one weekday.
 
-Some of these cases align training with the deployment phase on purpose, as in
-day-ahead auctions, which is legitimate. The risk arises when forecasts are
-issued from other phases. Phase coverage is rarely discussed or documented.
+\begin{table}[H]
+\centering\small
+\begin{tabular}{p{4.0cm}p{4.2cm}p{3.2cm}p{2.2cm}}
+\toprule
+Library (version) & Training windows & Default & Grid anchored at \\
+\midrule
+neuralforecast 3.4.0~\citep{olivares2022neuralforecast} & \code{step\_size} grid, then random subsample & 1; Auto* tuners: $\{1, h\}$ & series start \\
+Darts 0.48.1~\citep{herzen2022darts} & \code{fit(stride=...)} & 1 & series end \\
+GluonTS 0.17.0~\citep{alexandrov2020gluonts} & random instance sampler & random & -- \\
+PyTorch Forecasting 1.8.0~\citep{beitner2020pytorchforecasting} & every window; v2 \code{window\_stride} & 1 & series start \\
+tsai 1.0.1~\citep{oguiza2023tsai} & \code{SlidingWindow(stride=...)} & 1; \code{None} = no overlap & series start \\
+sktime 1.3.0~\citep{loning2019sktime} & reduction lag matrix & every time point & -- \\
+\bottomrule
+\end{tabular}
+\caption{Training-window sampling in six forecasting libraries, read from their
+source code in December 2026. The anchoring decides which inference origins are
+on-phase (Section~\ref{sec:stride-theory}).}
+\label{tab:stride-libraries}
+\end{table}
+
+\paragraph{Anchoring.} Under start anchoring an ordinary forecast is on-phase
+only by luck. Under end anchoring, as in Darts, a forecast issued at the end of
+the training series has offset $H \bmod g$, which is zero for any horizon that
+is a multiple of the period. Such a model looks correct when first used and
+fails in a backtest, or when it is reused a few days later without retraining.
+
+\paragraph{Published practice.} A search of published work and code found
+twelve verified cases of models trained with an aliased stride, eight of them
+in energy forecasting. Most are implicit, described as ``one sample per day''
+rather than as a stride, so reading code was more productive than searching
+text. They include:
+\begin{itemize}[noitemsep]
+  \item a widely copied PyTorch DeepAR implementation that cuts hourly
+        electricity windows at stride 24, with weekday and hour covariates, a
+        recipe reused in the Adversarial Sparse Transformer code and ported to
+        M5 at stride 7~\citep{zhykoties2019deepar,wu2020adversarial};
+  \item day-ahead price and load models that take one training sample per
+        day~\citep{lago2021forecasting,gao2022tgdlf};
+  \item BuildingsBench, which fine-tunes at stride 24 but pre-trains with a
+        random offset per building, which is the remedy of
+        Section~\ref{sec:stride-families}~\citep{emami2023buildingsbench};
+  \item a study of recurrent and convolutional networks on hourly weather data
+        at strides of 12 and 48 hours, without calendar
+        inputs~\citep{sikora2026exploratory};
+  \item Favorita grocery competition solutions whose training origins all fall
+        on a Wednesday, the weekday of the test origin~\citep{ceshine2018favorita}.
+\end{itemize}
+Some of these align training with the deployment phase on purpose, as in
+day-ahead auctions or a competition with a fixed test origin, which is
+legitimate. The risk arises when forecasts are issued from other phases. Phase
+coverage is rarely discussed and, in none of these cases, reported.
 
 % ─────────────────────────────────────────────────────────────────────────────
 \section{Discussion}

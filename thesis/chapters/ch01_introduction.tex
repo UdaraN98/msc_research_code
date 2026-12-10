@@ -1,0 +1,124 @@
+% Chapter 1 — Introduction
+% Drafted 10 Dec 2026, before the freeze.  Final-window numbers are added
+% after the held-back window (O3) is opened.
+\chapter{Introduction}
+\label{ch:introduction}
+
+\section{Motivation}
+
+Retailers forecast demand for thousands of products in every store, every day.
+The forecasts drive orders, stock levels and staffing, and they are needed at
+every level of a hierarchy: the item, its department, the store and the
+company. The M5 competition~\citep{makridakis2022m5}, built on Walmart sales,
+made this setting a public benchmark. Its winners were gradient-boosted trees
+built on many engineered features, and a recurring question since has been
+whether deep sequence models, which learn from the raw series, can match them.
+
+Selective state space models are a natural candidate. Mamba~\citep{gu2023mamba}
+and its structured predecessors~\citep{gu2022efficiently,gu2022s4d} model long
+sequences with a recurrent state, in time linear in the sequence length, and
+have been applied to forecasting on the standard long-horizon
+benchmarks~\citep{wang2025smamba}. They have not, to our knowledge, been
+evaluated on hierarchical retail demand.
+
+This thesis set out to do that, on one store of the M5 data. The first results
+were poor: the state space models were far behind every working baseline. The
+cause turned out not to be the architecture but the way the training data were
+sampled. Windows had been cut from each series every seven days, so every
+training context ended on the same weekday, and the models learned the weekly
+pattern from the position of each output in the forecast rather than from the
+data. At inference the forecasts were rotated by two days. Once that was
+understood and fixed, the state space model matched a strong gradient-boosted
+baseline, and an apparently large benefit from hierarchical reconciliation
+disappeared.
+
+That sequence, a modelling question that turned out to be a question about the
+pipeline, shapes the thesis. Its central contribution is an account of the
+failure itself, which we call \emph{stride aliasing}: why it happens, why the
+usual remedy does not fix it, how to detect it and how common it is. The other
+contributions are the evaluation of state space models on hierarchical retail
+demand, a test of hierarchical reconciliation on a correctly specified
+backbone, and a record of the silent failures that changed the project's
+conclusions, with the safeguards adopted against them.
+
+\section{Research questions}
+
+The thesis addresses four research questions, motivated in
+Section~\ref{sec:rqs}:
+\begin{enumerate}[label=\textbf{RQ\arabic*.},leftmargin=*]
+  \item Can a state space model match strong established forecasters on
+        hierarchical retail demand? (Chapter~\ref{ch:baselines})
+  \item How does stride aliasing affect deep sequence forecasters, why do
+        calendar covariates not repair it, and how can it be detected?
+        (Chapter~\ref{ch:stride})
+  \item Does hierarchical reconciliation improve a deep forecaster on a
+        single-store hierarchy? (Chapter~\ref{ch:reconciliation})
+  \item What failure modes threaten the validity of such experiments, and what
+        safeguards prevent them? (Chapter~\ref{ch:reproducibility})
+\end{enumerate}
+
+\section{Contributions}
+
+\begin{enumerate}
+  \item \textbf{A theory of stride aliasing in direct multi-step forecasters}
+        (Chapter~\ref{ch:stride}). Building on the phase-support result of
+        Saleem et al.~\citep{saleem2026phase}, we show that under full aliasing
+        the training data cannot distinguish a forecaster that reads the
+        seasonal phase from one that memorises the season by output position,
+        and that the second rotates the season by a computable offset. We show
+        that under any aliasing the effects of calendar covariates are not
+        identified by the training data, so a forecast from an untrained phase
+        depends on quantities that only the optimisation path sets.
+  \item \textbf{Evidence that the failure is off-phase} (Chapter~\ref{ch:stride}).
+        On M5, a second daily dataset (NN5) and hourly electricity load, across
+        Mamba, S4D, an LSTM and an MLP, an aliased model is as accurate as a
+        correctly trained one from the phase it was trained on and fails from
+        the others. Its covariate effect is stable on-phase and varies in sign
+        between seeds or architectures off-phase.
+  \item \textbf{Remedies, detection and prevalence} (Chapter~\ref{ch:stride}).
+        A stride coprime with the period removes the failure, and so does
+        keeping the aliased stride with a random window offset for each series.
+        A forecast-level test detects the failure without retraining. Aliased
+        strides occur in published models, widely copied research code, an
+        automatic tuner's search space and a commercial service's documentation.
+  \item \textbf{State space models on hierarchical retail demand}
+        (Chapter~\ref{ch:baselines}). A Mamba model reading raw sales and
+        fifteen calendar covariates reaches parity with a LightGBM model built
+        on forty-eight engineered features.
+  \item \textbf{A negative result on reconciliation} (Chapter~\ref{ch:reconciliation}).
+        On a correctly specified backbone, no post-hoc or trainable
+        reconciliation method improves on bottom-up summation for this store.
+        An earlier 30\% gain was an artefact of the phase defect.
+  \item \textbf{A catalogue of silent failures and safeguards}
+        (Chapter~\ref{ch:reproducibility}), none of which raised an error and
+        several of which reversed a conclusion.
+\end{enumerate}
+
+\section{Scope}
+
+The study is confined to one Walmart store, CA\_1, with 3{,}049 items and a
+twelve-level hierarchy. This is a deliberate limit on compute: every
+conclusion about stride aliasing concerns the sampling pipeline, not the scale
+of the data, and the electricity and NN5 experiments test it on other data.
+Design decisions were made on two development windows, and a final window was
+held back until the design was frozen (Chapter~\ref{ch:framework}). Sequence
+models train for a fixed ten epochs. Significance is tested on the evaluation
+metric itself.
+
+\section{Publications}
+
+A paper based on Chapter~\ref{ch:stride} is in preparation for submission to a
+forecasting journal. \todo{Update with submission or preprint details.}
+
+\section{Outline}
+
+Chapter~\ref{ch:background} reviews the background and identifies the gaps
+behind the research questions. Chapter~\ref{ch:framework} sets out the data,
+the evaluation design, the metric, the significance tests and the
+experimental harness. Chapter~\ref{ch:baselines} presents the baselines and the
+state space models and answers RQ1. Chapter~\ref{ch:stride}, the core of the
+thesis, develops and tests the theory of stride aliasing and answers RQ2.
+Chapter~\ref{ch:reconciliation} answers RQ3, and
+Chapter~\ref{ch:reproducibility} answers RQ4. Chapter~\ref{ch:discussion}
+draws the results together and discusses their limitations, and
+Chapter~\ref{ch:conclusion} concludes.

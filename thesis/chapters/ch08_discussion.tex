@@ -1,0 +1,131 @@
+% Chapter 8 — Discussion and limitations
+% Drafted 10 Dec 2026, before the freeze.  Final-window (O3) results are added
+% where marked.
+\chapter{Discussion and Limitations}
+\label{ch:discussion}
+
+\section{One defect, four chapters}
+
+The results of this thesis are not independent. A single choice in the data
+pipeline, cutting training windows every seven days, explains the state space
+models' poor first results (Chapter~\ref{ch:baselines}), the apparent value of
+trainable reconciliation (Chapter~\ref{ch:reconciliation}) and the motivation
+for the stride study itself (Chapter~\ref{ch:stride}). Several of the
+reproducibility failures of Chapter~\ref{ch:reproducibility} then hid or
+distorted its consequences.
+
+Two features of the defect made it hard to see. First, it did not make the
+models uniformly worse. Item-level accuracy was close to LightGBM's, and the
+damage sat in the aggregates, where a two-day rotation of the weekly pattern
+is most visible. A significance test on bottom-level errors alone would have
+missed it. Second, every downstream method that could partly undo a rotation
+looked effective. Trainable reconciliation losses, fitted on the aggregate
+levels, learned to compensate; they were correcting a bug rather than
+reconciling a hierarchy.
+
+The general lesson is that a method should be evaluated on a backbone that is
+known to be correctly specified, and that a baseline which cannot share a
+suspected defect is the quickest way to establish this. LightGBM, which reads
+the weekday directly, was unaffected under the same evaluation code, and that
+contrast pointed at the model rather than the harness.
+
+\section{Stride aliasing in context}
+
+\paragraph{What is new.} Saleem et al.~\citep{saleem2026phase} established that
+a stride sharing a factor with the period reaches only part of the seasonal
+cycle, and that this biases evaluation. Chapter~\ref{ch:stride} explains what
+the model learns as a result. The positional shortcut accounts for both of
+their main empirical results, the all-phase penalty and the gain from training
+on the issue phase alone, as consequences of one rotation. The
+identifiability result explains a finding that would otherwise be puzzling:
+calendar covariates, which carry exactly the information the aliased model
+lacks, do not repair it, and their effect off-phase varies in sign from one
+training run to another.
+
+\paragraph{A deployment risk.} Because an aliased model is accurate from its
+trained phase, the failure depends on how the model is used. A model retrained
+weekly and used once a week on the trained weekday is safe. The same model used
+daily, or backtested from many origins without retraining, is not. With
+end-anchored sampling, as in Darts, the first forecast after training is
+on-phase whenever the horizon is a multiple of the period, so the model looks
+correct when it is deployed and fails later. Evaluation protocols whose origins
+are spaced by a multiple of the period, which are common, can hide the failure
+entirely.
+
+\paragraph{Phase diversity is enough.} The random-offset remedy shows that the
+training set does not need every phase within every series, only a spread of
+phases across series. This matters in practice: it keeps the efficiency that
+motivated a large stride in the first place. One published pipeline,
+BuildingsBench, already does this in pre-training, apparently for other
+reasons~\citep{emami2023buildingsbench}.
+
+\paragraph{Covariates as a refinement.} The thesis does not argue against
+calendar covariates. At coprime strides they improved every model family on M5
+by 0.16--0.41 WRMSSE, and they are part of the parity result of
+Chapter~\ref{ch:baselines}. The point is the order of operations: fix the
+sampling first, then add covariates.
+
+\section{State space models and reconciliation}
+
+Mamba's parity with LightGBM is a statement about one store, at one horizon,
+with fifteen calendar covariates against forty-eight engineered features. It
+shows that a sequence model reading the raw series can reach the accuracy of
+the established approach on this data. It does not show that it is better, and
+on the development windows the two trade places. The other families in the
+stride study (S4D, an LSTM, an MLP) reached similar accuracy at coprime
+strides with covariates, so the parity result reflects the sampling and
+covariate design at least as much as the architecture.
+
+The reconciliation result is a property of the CA\_1 hierarchy. With eleven
+distinct aggregate series there is little for reconciliation to add. A richer hierarchy is
+needed to test whether reconciliation helps deep forecasters in general.
+
+\section{Limitations}
+
+\begin{itemize}
+  \item \textbf{One store.} All M5 results are for CA\_1. The stride-aliasing
+        results are replicated on NN5 and on electricity load, so the mechanism
+        does not rest on this store. The parity and reconciliation results do.
+  \item \textbf{Final window.} The M5 final window is the public-leaderboard
+        window, and it was used before this study began, so it is reported as a
+        previously seen window. Only the NN5 final origin is unseen.
+        \todo{Add the final-window results and whether they confirm the
+        development-window findings.}
+  \item \textbf{Seeds.} The M5 headline cells use five seeds on two origins;
+        other cells use three. Seed-level statistics with three seeds cannot
+        reach conventional significance on their own.
+  \item \textbf{Training budget.} Sequence models train for a fixed ten
+        epochs. This keeps comparisons between cells fair, but longer training
+        might change absolute accuracy.
+  \item \textbf{Integer periods and one dominant season.} The theory assumes an
+        integer period. Saleem et al.\ show that the gcd rule fails for
+        non-integer or drifting periods. Multiple seasonalities, such as the
+        daily and weekly cycles of hourly load, were not studied separately.
+  \item \textbf{Model families.} Four families were tested. A transformer
+        family was planned and not run. The S4D variant used here does not
+        recover the weekly phase reliably from its input without covariates,
+        which inflates its coprime-stride baselines.
+  \item \textbf{Mechanism coverage.} The identifiability argument explains why
+        covariate effects are unconstrained off-phase. It does not explain the
+        larger part of the covariate damage on M5, which arises in training.
+  \item \textbf{Baselines.} Exponential smoothing with MinTrace and N-BEATS
+        were corrected after an audit; the corrections are documented in
+        Chapters~\ref{ch:baselines} and~\ref{ch:reproducibility}.
+\end{itemize}
+
+\section{Future work}
+
+\begin{itemize}[noitemsep]
+  \item Repeat the stride study on stores with richer hierarchies and on the
+        full M5 panel, and test reconciliation on a hierarchy with many
+        distinct aggregates.
+  \item Study multiple seasonalities, where a stride can be coprime with one
+        period and aliased with another.
+  \item Test transformer and autoregressive-decoder models: a decoder that
+        emits one step at a time has no fixed output slot, and the theory
+        predicts it should be less exposed to the positional shortcut.
+  \item Explain the training-time route by which covariates damage an aliased
+        model.
+  \item Turn the detection test into a check that forecasting libraries run
+        automatically when the stride shares a factor with a declared period.
+\end{itemize}

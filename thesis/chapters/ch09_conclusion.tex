@@ -1,0 +1,45 @@
+% Chapter 9 — Conclusion
+% Drafted 10 Dec 2026, before the freeze.
+\chapter{Conclusion}
+\label{ch:conclusion}
+
+This thesis set out to evaluate selective state space models on hierarchical
+retail demand. It found that the first, poor results came not from the
+models but from how their training data were sampled, and it made that
+failure its main subject.
+
+\paragraph{RQ1: state space models on retail demand.} Yes, in the sense of
+parity. On store CA\_1 a Mamba model reading raw sales and fifteen calendar
+covariates matches a LightGBM model built on forty-eight engineered features,
+is significantly more accurate than the corrected deep baselines, and is level
+with corrected exponential smoothing with MinTrace. It does
+not beat LightGBM.
+
+\paragraph{RQ2: stride aliasing.} When the stride of the training windows
+shares a factor with the seasonal period, a direct multi-step forecaster can
+learn the season from output position, and its forecasts from untrained phases
+are rotated by a computable offset. Calendar covariates do not repair this,
+because under aliasing their effects are not identified by the training data.
+The failure is off-phase: an aliased model is as accurate as a correctly
+trained one from the phase it was trained on and fails from the others. This
+holds on three datasets and four model families. A coprime stride, or a random
+window offset for each series, removes it, and a forecast-level test detects
+it. Aliased strides occur in published models, research code and tooling.
+
+\paragraph{RQ3: reconciliation.} No. On a correctly specified backbone, no
+reconciliation method improves on summing the bottom-level forecasts for this
+store; an earlier apparent gain came from the phase defect.
+
+\paragraph{RQ4: reproducibility.} The failures that changed this project's
+conclusions shared one property: none raised an error. Process isolation,
+single-commit provenance, refusing rather than repairing invalid values, and
+testing the reported metric itself are the safeguards that would have caught
+them.
+
+\todo{Add one sentence on the final-window results after the freeze.}
+
+The broader lesson is simple to state and easy to forget. Before a model is
+compared, tuned or extended, the data it is trained on should be checked for
+what they make learnable. A stride chosen for convenience decided, in this
+project, which conclusions could be drawn about architecture, about
+reconciliation and about calendar features.

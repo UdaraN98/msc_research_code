@@ -2,8 +2,8 @@
 % Target: International Journal of Forecasting (elsarticle class on submission).
 % Status (10 Dec 2026): abstract, contributions, §3 theory, §4 design and all
 % development results drafted (M5: four families x five seeds on the headline
-% cells; NN5: ten seeds; electricity: four families; remedies).  Related work
-% and the held-back window still TODO.  Headline reframed after the phase-aligned
+% cells; NN5: ten seeds; electricity: four families; remedies); introduction,
+% related work and library/prevalence section drafted.  Held-back window TODO.  Headline reframed after the phase-aligned
 % control: aliasing is an off-phase (deployment) failure.
 \documentclass[11pt,a4paper]{article}
 \usepackage[margin=2.5cm]{geometry}
@@ -79,6 +79,53 @@ of popular tooling, and give a forecast-level check that needs no retraining.
 
 % ═════════════════════════════════════════════════════════════════════════════
 \section{Introduction}
+\label{sec:intro}
+
+Global deep forecasters are trained on windows: a context of recent
+observations paired with the values that follow it, cut from every series in
+a panel~\citep{montero2021principles,hewamalage2021recurrent}. How densely the
+windows are cut is usually treated as a question of cost. Taking a window at
+every time step gives the most data; taking one every $s$ steps cuts training
+time by a factor of $s$. The stride $s$ is often set to something natural for
+the problem, such as one window per day for day-ahead load or one per week for
+weekly retail planning, and it is rarely reported. Section~\ref{sec:detection}
+shows that strides equal to the seasonal period occur in published models,
+widely copied research code, the search spaces of an automatic tuner and the
+documentation of a commercial forecasting service.
+
+A stride that shares a factor with the seasonal period is not innocuous.
+Saleem et al.~\citep{saleem2026phase} recently showed that training origins cut
+at stride $q$ reach only $P/\gcd(q, P)$ of the $P$ seasonal phases, and that
+linear, tree-based and small neural forecasters trained at a stride equal to
+the period are less accurate, under evaluation from every phase, than the same
+models trained at the nearest coprime stride. They leave three questions open.
+They do not explain \emph{how} the models fail; they leave recurrent,
+convolutional and transformer models to future work and do not consider state
+space models; and they do not vary the inputs that practitioners would expect
+to protect a model, the known-future calendar covariates.
+
+We came to the problem from the other end. A Mamba state space
+model~\citep{gu2023mamba}, trained on one Walmart store of the M5
+data~\citep{makridakis2022m5}, was far less accurate than a LightGBM baseline
+(WRMSSE 1.28 against 0.50), although its item-level accuracy was close. Its
+store-total forecast had the weekly pattern upside down: it put the busiest
+days on Monday and Tuesday, when the store's actual peak is on Saturday and
+Sunday, and correlated with the actual total at $-0.13$. Shifted back by two
+days, the same forecast correlated at $0.93$. The training windows had been cut
+every seven days, so every training context ended on the same weekday; the
+inference context ended two days later in the week. Correcting the phase at
+inference, without retraining, cut WRMSSE from 1.26 to 0.51. Adding calendar
+covariates, the obvious fix, made the stride-7 model worse, not better.
+
+This paper explains that failure and its consequences. Under full aliasing the
+training data cannot distinguish a forecaster that reads the seasonal phase
+from its input from one that memorises the season by output position, and the
+second rotates the season by an offset that can be computed in advance. Under
+any aliasing, the effects of calendar covariates are not identified by the
+training data, so off-phase forecasts depend on quantities that only the
+optimisation path sets. The consequence is a failure that depends on where the
+forecast is issued: an aliased model is as good as a correctly trained one at
+the phase it was trained on and wrong everywhere else.
 
 \paragraph{Contributions.}
 \begin{enumerate}[noitemsep]
@@ -102,25 +149,110 @@ of popular tooling, and give a forecast-level check that needs no retraining.
         aliased stride perform as well as a coprime stride.
 \end{enumerate}
 
-\todo{Draft the narrative from paper/OUTLINE.md \S1:
-\begin{itemize}[noitemsep]
-  \item windowed training is ubiquitous, and stride is chosen for efficiency;
-  \item what Saleem et al.\ established, and the gap;
-  \item the M5 vignette (inverted weekly profile);
-  \item contributions.
-\end{itemize}}
+We do not claim the phase-support arithmetic or the coprime-stride remedy,
+which are due to Saleem et al.~\citep{saleem2026phase}, and we make no claim
+that state space models are more accurate than gradient-boosted trees on M5.
+Section~\ref{sec:related} places the work in context, Section~\ref{sec:theory}
+develops the theory, Sections~\ref{sec:design} and~\ref{sec:results} give the
+experiments, Section~\ref{sec:detection} covers detection and prevalence, and
+Section~\ref{sec:recommendations} gives recommendations and limitations.
 
+% ═════════════════════════════════════════════════════════════════════════════
 \section{Related work}
-\todo{From paper/OUTLINE.md \S2 and reports/Stride aliasing novelty check.md:
-\begin{itemize}[noitemsep]
-  \item phase support (with a term map to Saleem et al.);
-  \item aliasing~\citep{zhang2019making};
-  \item shortcut learning~\citep{geirhos2020shortcut};
-  \item evaluation pitfalls~\citep{hewamalage2023forecast};
-  \item multi-step strategies~\citep{bentaieb2012review};
-  \item known-future covariates~\citep{salinas2020deepar,lim2021temporal};
-  \item SSMs for forecasting~\citep{gu2023mamba,wang2025smamba}.
-\end{itemize}}
+\label{sec:related}
+
+\paragraph{Phase support and origin stride.} The work closest to ours is
+Saleem et al.~\citep{saleem2026phase}. Their \emph{origin stride} $q$ is our
+stride $s$, their \emph{forecast-origin} or \emph{issue phase} is the phase of
+our origin $e$, and their \emph{phase support} is our $\Phi$; we use their
+result that $|\Phi| = P/\gcd(q, P)$ without change. On GEFCom2012 load and
+three other datasets they show that NLinear, ridge, LightGBM and MLP models
+trained at $q = 24$ are less accurate under evaluation from every hour than at
+$q = 25$, that the gap survives matching the number of training origins, and
+that a model trained only on the phase at which it is later issued can beat a
+model trained on all phases. They also show that the gcd rule should not be
+applied to non-integer or drifting periods. Their analysis is about
+\emph{evaluation}: which phases a protocol rewards. Ours is about the
+\emph{model}: what an aliased model learns and why it fails off-phase.
+Proposition~\ref{prop:shortcut} explains both of their main empirical results,
+the all-phase penalty and the issue-matched gain, as consequences of one
+rotation; the covariate analysis, the deep sequence and state space models, the
+hierarchical retail data, the random-offset remedy and the forecast-level test
+have no counterpart in their paper.
+
+\paragraph{Window sampling in global models.} Global models are fitted across
+many series~\citep{montero2021principles}, on windows cut from each
+series~\citep{hewamalage2021recurrent}. Practice varies. N-BEATS samples a
+random forecast point from a recent part of each series~\citep{oreshkin2020nbeats};
+GluonTS draws training instances at random~\citep{alexandrov2020gluonts};
+neuralforecast, Darts and PyTorch Forecasting cut windows on a regular grid
+whose step the user sets~\citep{olivares2022neuralforecast,herzen2022darts,beitner2020pytorchforecasting}.
+Random sampling of this kind protects against aliasing by accident rather than
+design. We know of no study of how window-sampling schemes interact with
+seasonality in deep forecasters, beyond~\citep{saleem2026phase}.
+
+\paragraph{Multi-step strategies.} Ben Taieb et al.~\citep{bentaieb2012review}
+compare recursive, direct and multiple-output strategies on the strongly weekly
+NN5 data and find multiple-output strategies most accurate, more so after the
+series are deseasonalised. A multiple-output head with a separate bias for each
+output slot is exactly the structure that can encode the season by position
+(Section~\ref{sec:theory}). Most of the deep forecasters in current use have
+such a head, from the MQ-RNN forking-sequence decoder~\citep{wen2017multi} to
+the linear and MLP heads of DLinear, PatchTST and TiDE~\citep{zeng2023transformers,nie2023patchtst,das2023tide}.
+Deseasonalising removes what the positional shortcut memorises, which is
+consistent with Ben Taieb et al.'s finding.
+
+\paragraph{Known-future covariates.} Feeding calendar values for each forecast
+step is standard in DeepAR~\citep{salinas2020deepar}, MQ-RNN~\citep{wen2017multi},
+the Temporal Fusion Transformer~\citep{lim2021temporal}, N-BEATSx~\citep{olivares2023nbeatsx}
+and TiDE~\citep{das2023tide}. On M5, such covariates change accuracy more than
+architecture does: in the TSMixer study a history-only PatchTST scores 0.976
+WRMSSE and covariate-aware models 0.64--0.79~\citep{chen2023tsmixer}. Ablations
+in this literature ask \emph{whether} calendar features help. We ask
+\emph{when} they can, and the answer depends on $g$. Our identification
+argument is the classical connectedness condition for two-way
+classifications~\citep{weeks1964note,searle1987linear}: in an additive model
+with two factors, contrasts between levels are estimable only within connected
+sets of the design. The same condition limits the identification of worker and
+firm effects in matched employer--employee data~\citep{abowd1999high,abowd2002computing}.
+
+\paragraph{Shortcut learning and underspecification.} A shortcut is a cue that
+predicts the target on the training distribution but fails under a
+shift~\citep{geirhos2020shortcut}; a pipeline is underspecified when several
+predictors fit the training data equally well and behave differently when
+deployed~\citep{damour2022underspecification}. Both describe the aliased
+forecaster. What differs is the source: shortcuts are usually traced to
+artefacts in the data, whereas here the sampler manufactures the cue. The
+output slot predicts the season perfectly because the stride made it so.
+
+\paragraph{Aliasing.} Sampling a periodic signal at an interval commensurate
+with its period reveals only part of the cycle, the stroboscopic effect of
+signal processing~\citep{oppenheim1997signals}. Zhang~\citep{zhang2019making}
+showed that strided subsampling inside convolutional networks breaks shift
+equivariance for this reason. The analogy is loose: stride aliasing decimates
+the phase index in $\mathbb{Z}_P$, and no frequency is folded onto another. We
+keep the term because the cure is the same in spirit, a sampling scheme
+incommensurate with the period.
+
+\paragraph{Evaluation pitfalls.} Rolling-origin evaluation~\citep{tashman2000out},
+cross-validation for time series~\citep{bergmeir2012use} and the catalogue of
+evaluation pitfalls of Hewamalage et al.~\citep{hewamalage2023forecast} concern
+how forecasts are tested; leakage~\citep{kaufman2012leakage,kapoor2023leakage}
+and fragile benchmarks~\citep{qiu2024tfb,brigato2025champions} show how an
+innocuous choice in a pipeline can change conclusions. Stride aliasing is a
+training-time counterpart, and it interacts with evaluation: a protocol whose
+test origins are spaced by a multiple of $P$, as many are, can place every
+origin on a trained phase and never see the failure.
+
+\paragraph{State space models for forecasting.} Structured state space
+layers~\citep{gu2022efficiently,gu2022s4d} and their selective variant
+Mamba~\citep{gu2023mamba} have been applied to forecasting in SpaceTime,
+S-Mamba, Bi-Mamba+ and Mamba4Cast~\citep{zhang2023spacetime,wang2025smamba,liang2024bimamba,bhethanabhotla2024mamba4cast},
+almost entirely on the long-horizon benchmarks (electricity, traffic, weather,
+ETT) or on zero-shot suites. To our knowledge none has been evaluated on M5 or
+on other hierarchical retail data, and none states how its training windows
+were sampled. Our results show that the failure is not specific to state space
+models; they are where we found it.
 
 % ═════════════════════════════════════════════════════════════════════════════
 \section{Theory}
@@ -211,14 +343,16 @@ squared difference of the conditional means.
 \end{proof}
 
 The proposition says that full aliasing makes the forecasting problem
-\emph{underspecified} in the sense of shortcut learning~\citep{geirhos2020shortcut}.
+\emph{underspecified}~\citep{damour2022underspecification}, and the positional
+solution is a shortcut in the sense of~\citep{geirhos2020shortcut}.
 The training data contain no evidence that separates reading the phase from
 memorising it by output position. Which solution a network finds is an empirical
 question. A direct multi-step head, in which each output slot $h$ has its own
 weights and bias, can represent $f^{\mathrm{pos}}$ with its biases alone. On M5
 the networks we trained found it (Section~\ref{sec:results}). Their forecasts
-were rotated by exactly the predicted $\delta$, and \todo{all} stride-7 runs had
-a fingerprint shift of $-\delta$.
+were rotated by exactly the predicted $\delta$: all 40 stride-7 runs without
+covariates (four families, five seeds, two origins) have a fingerprint shift of
+$-\delta$.
 
 With partial aliasing, training covers $P/g$ phases, so a forecaster must read
 its input at least to the extent of telling those phases apart. Phases outside
@@ -280,6 +414,11 @@ When $g = 1$ there is a single component, and a connected two-way additive model
 is identified up to one constant.
 \end{proof}
 
+The proposition is an instance of the classical connectedness condition for
+two-way classifications~\citep{weeks1964note,searle1987linear}; what is
+specific to stride aliasing is that the design's components are the residue
+classes modulo $g$, so the stride alone fixes how many there are.
+
 \begin{corollary}[Covariates act through untrained comparisons]
 \label{cor:covariates}
 Let $g > 1$ and let $e^\ast$ be an inference origin with offset
@@ -319,33 +458,38 @@ covariates made the forecast worse for 14 of 20 seeds across four families
 (two-sided sign test $p = 0.12$), with seed-level effects from $-0.28$ to
 $+0.50$. In our synthetic study under partial aliasing they also made it
 worse, and they helped only when the stride was coprime with the period. The
-proposition explains why the sign is not pinned down by data. It does not
-predict that the sign is negative. That the effect is consistently harmful in
-our experiments is an empirical finding, which Section~\ref{sec:results}
-examines by switching the covariate head off at inference.
-Switching the covariate input off at inference, on the trained M5 models,
+proposition explains why the sign is not pinned down by data; it does not
+predict a sign, and the majority-harmful pattern on M5 is not significant.
+
+Switching the covariate input off at inference, on the trained Mamba models,
 separates the two routes by which covariates act
-(\code{artifacts/mechanism/covariate\_mechanism.md}; seeds 42 and 1, both
-development origins \todo{update with seed 7}).
+(\code{artifacts/mechanism/covariate\_mechanism.md}; seeds 42, 1 and 7, both
+development origins).
 
-\emph{At stride~5}, removing the calendar input costs $+0.35$ WRMSSE in every
-run. The covariate term tracks the weekly pattern that the backbone leaves out
-(correlation 0.92--0.94), so the covariates carry the season, as intended.
+\emph{At stride~5}, removing the calendar input costs $0.33$--$0.40$ WRMSSE in
+all six runs. The covariate term tracks the weekly pattern that the backbone
+leaves out (correlation 0.92--0.96), so the covariates carry the season, as
+intended.
 
-\emph{At stride~7}, removing the calendar input \emph{improves} every run, but by
-only $0.09$ on average. That is about 38\% of the $+0.23$ by which these models
-trail their covariate-free counterparts. The covariate term moves the
-store-level weekday profile substantially (by 1{,}300--1{,}700 units), yet it is
-uncorrelated with what the forecast is missing ($|r| \le 0.12$). This is the
-behaviour Corollary~\ref{cor:covariates} predicts: an off-phase forecast driven
-by effects the training data never constrained. In one seed the same term also
-shifted the forecast's phase from $-2$ to $-3$.
+\emph{At stride~7}, removing the calendar input moves every model towards the
+one trained without covariates. For seeds 42 and 1, where covariates had hurt
+(by $+0.20$ to $+0.27$), it improves the forecast by 0.02--0.14, between 10\%
+and 52\% of the gap. For seed 7, where covariates had helped (by $-0.06$), it
+makes the forecast slightly worse ($+0.02$, $+0.04$). The calendar term moves
+the store-level weekday profile substantially, by 1{,}300--1{,}800 units, yet
+it is unrelated to what the forecast is missing where covariates hurt
+($|r| \le 0.12$) and only weakly aligned with it where they helped
+($r = 0.31$--$0.36$). This is the behaviour Corollary~\ref{cor:covariates}
+predicts: an off-phase forecast driven by effects the training data never
+constrained, whose direction differs between seeds. In three of the six runs
+the same term also moved the forecast's phase from $-2$ to $-3$.
 
-The remaining 62\% of the damage is done during training. A network trained with
-unidentified covariate weights reaches a different, worse backbone than one
-trained without them, even once the covariate input is removed. The identifiability
-argument explains the first route. The second is an empirical finding that the
-theory above does not cover.
+Most of the effect, in either direction, is done during training. For seeds
+42 and 1, switching the input off recovers on average 38\% of the damage; the
+remaining 62\% comes from a backbone that was fitted together with
+unidentified covariate weights and stays worse once they are removed. The
+identifiability argument explains the first route. The second is an empirical
+finding that the theory above does not cover.
 
 % ═════════════════════════════════════════════════════════════════════════════
 \section{Experimental design}
@@ -389,13 +533,13 @@ never been evaluated.
 \todo{Use the M5 private evaluation window (d\_1942--1969) as the final window if its labels can be obtained.}
 
 \paragraph{Electricity.} Hourly load of 100 Portuguese clients from the UCI
-data ($P = 24$, horizon 24 hours), with strides $\{24, 12, 8\}$ ($g = 24, 12,
+data~\citep{trindade2015electricity} ($P = 24$, horizon 24 hours), with strides $\{24, 12, 8\}$ ($g = 24, 12,
 8$) and the coprime controls $\{23, 25\}$, with and without hour-of-day and
 day-of-week covariates. Forecasts are issued from every hour of a test day, so
 every phase is evaluated; the hours on which training contexts ended are
 recorded for each run. Two development origins, seeds $\{42, 1, 7\}$.
 
-\paragraph{NN5.} Daily cash withdrawals at 111 ATMs ($P = 7$), with strides
+\paragraph{NN5.} Daily cash withdrawals at 111 ATMs~\citep{bentaieb2012review} ($P = 7$), with strides
 $\{7, 5, 8, 14\}$ and the aligned grid at stride 7, with and without
 covariates, horizon 28, issued from every day of a test week. Two development
 origins; ten seeds for strides 5, 7 and 8, three for the others.
@@ -794,6 +938,7 @@ architecture for two families and by the seed for the other two: either way,
 not by the data.
 
 \section{Detecting stride aliasing}
+\label{sec:detection}
 
 The phase fingerprint locates a rotation but has no null distribution. We
 therefore test whether forecast error depends on the phase of the issue time,
@@ -832,10 +977,85 @@ stride and anchoring are known, report the bound on the untrained-minus-trained
 contrast; otherwise compare the model's phase dependence with a coprime-stride
 control of the same family.
 
-\todo{Library-defaults table and prevalence evidence (research\_notes/Stride
-aliasing prevalence); anchoring caveat (Darts).}
+\subsection{Where aliased strides arise}
+
+\paragraph{Library defaults.} We read the window-sampling code of six
+open-source libraries at their current releases
+(Table~\ref{tab:libraries}). None uses an aliased stride by default, and none
+relates the stride to the seasonal period in its documentation; Darts warns
+only that a stride ``might introduce bias in the forecasts''. The risk comes
+through options and tuning. The automatic tuners of neuralforecast search
+\code{step\_size} over $\{1, h\}$ in 30 of 36 model classes, so for a daily
+model with $h = 7$, or an hourly one with $h = 24$, half the sampled
+configurations are fully aliased, and the library's own tutorials use exactly
+those horizons. tsai's \code{stride=None} means non-overlapping windows, which
+alias whenever the window length is a multiple of the period. The Vertex AI
+documentation recommends stride 7 to ``limit forecasting to a single day of
+the week''~\citep{vertexai2026forecasting}, which is safe only if the model is
+always issued on that weekday.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{p{4.0cm}p{4.4cm}p{3.2cm}p{2.0cm}}
+\toprule
+Library (version) & Training windows & Default & Grid anchored at \\
+\midrule
+neuralforecast 3.4.0~\citep{olivares2022neuralforecast} & \code{step\_size} grid, then random subsample & 1; Auto* tuners: $\{1, h\}$ & series start \\
+Darts 0.48.1~\citep{herzen2022darts} & \code{fit(stride=...)} & 1 & series end \\
+GluonTS 0.17.0~\citep{alexandrov2020gluonts} & random instance sampler & random & -- \\
+PyTorch Forecasting 1.8.0~\citep{beitner2020pytorchforecasting} & every window; v2 \code{window\_stride} & 1 & series start \\
+tsai 1.0.1~\citep{oguiza2023tsai} & \code{SlidingWindow(stride=...)} & 1; \code{None} = no overlap & series start \\
+sktime 1.3.0~\citep{loning2019sktime} & reduction lag matrix & every time point & -- \\
+\bottomrule
+\end{tabular}
+\caption{Training-window sampling in six forecasting libraries, from their
+source code (December 2026). ``Grid anchored at'' decides which inference
+origins are on-phase (Section~\ref{sec:theory}).}
+\label{tab:libraries}
+\end{table}
+
+\paragraph{Anchoring.} The anchoring column matters for detection. Under
+start anchoring an ordinary forecast is on-phase only if $(T - e_0) \bmod g = 0$,
+which is a matter of luck. Under end anchoring, as in Darts, a forecast issued
+at the end of the training series has offset $H \bmod g$, which is zero for
+any horizon that is a multiple of the period. Such a model looks correct when
+it is first used and fails in a backtest, or when it is used again a few days
+later without retraining. A test that issues forecasts only at the end of the
+training series can therefore miss the failure; the test above issues them
+from every phase.
+
+\paragraph{Published practice.} Aliased training strides are mostly implicit:
+papers describe ``one sample per day'' or ``slide forward one day'' rather than
+a stride, so a text search undercounts them and reading the code was more
+productive. We found, among others, the following.
+\begin{itemize}[noitemsep]
+  \item A widely copied PyTorch DeepAR implementation cuts hourly electricity
+        windows at stride 24, with weekday and hour covariates; the same recipe
+        appears in the Adversarial Sparse Transformer code and in a port to M5
+        at stride~7~\citep{zhykoties2019deepar,wu2020adversarial}.
+  \item The epftoolbox DNN takes one training sample per day for day-ahead
+        prices unless data augmentation is switched on~\citep{lago2021forecasting},
+        and TgDLF2.0 slides its load windows forward one day at a
+        time~\citep{gao2022tgdlf}.
+  \item BuildingsBench fine-tunes on real buildings at stride 24
+        but pre-trains with a random offset per building, which is the
+        phase-diversity remedy of Section~\ref{sec:m5-families}~\citep{emami2023buildingsbench}.
+  \item A recent study of LSTM, GRU and CNN hybrids on hourly weather data
+        uses strides of 12 and 48 hours, without calendar
+        inputs~\citep{sikora2026exploratory}; a foundation-model fine-tuning
+        tool defaults to non-overlapping windows~\citep{shi2025timemoe}.
+  \item Solutions to the Favorita grocery competition place every training
+        origin on a Wednesday, the weekday of the test
+        origin~\citep{ceshine2018favorita}.
+\end{itemize}
+Several of these alignments are deliberate and harmless where the forecast is
+always issued at the trained phase, as in a day-ahead auction or a competition
+with a fixed test origin. The risk arises when the same model is used from
+other phases, and in none of these cases is the phase coverage of the training
+data reported.
 
 \section{Recommendations and limitations}
+\label{sec:recommendations}
 \paragraph{Recommendations.}
 \begin{enumerate}[noitemsep]
   \item Choose a stride coprime to every seasonal period (for hourly data, to
