@@ -3,7 +3,7 @@
 % Status (10 Dec 2026): abstract, contributions, §3 theory, §4 design and all
 % development results drafted (M5: four families x five seeds on the headline
 % cells; NN5: ten seeds; electricity: four families; remedies).  Related work
-% and the held-back window still TODO.  S4D remedy cells completing.  Headline reframed after the phase-aligned
+% and the held-back window still TODO.  Headline reframed after the phase-aligned
 % control: aliasing is an off-phase (deployment) failure.
 \documentclass[11pt,a4paper]{article}
 \usepackage[margin=2.5cm]{geometry}
@@ -421,7 +421,7 @@ pooled; a seed that exists on both is counted once.
 \section{Results}
 \label{sec:results}
 \todo{All numbers are provisional until the freeze (development origins only).
-S4D remedy cells are completing. PatchTST is not run.}
+PatchTST is not run.}
 
 \subsection{Synthetic data: dose--response and exact rotation}
 
@@ -681,8 +681,8 @@ Stride 8 ($g{=}1$)          & -- & 0.779 / 0.590 & 0.764 / 0.587 & 1.026 / 0.615
 Stride 1 ($g{=}1$)          & -- & 0.734 / 0.568 & 0.707 / 0.550 & 0.816 / 0.578 \\
 \midrule
 \multicolumn{5}{l}{\emph{Remedies at stride 7}} \\
-Random offset per series    & -- & 0.767 / 0.575 & 0.753 / 0.569 & \todo{S4D} \\
-Uniformly random windows    & -- & 0.770 / 0.580 & 0.757 / 0.584 & \todo{S4D} \\
+Random offset per series    & -- & 0.767 / 0.575 & 0.753 / 0.569 & 1.008 / 0.595 \\
+Uniformly random windows    & -- & 0.770 / 0.580 & 0.757 / 0.584 & 1.011 / 0.616 \\
 \midrule
 \multicolumn{5}{l}{\emph{Matched to stride 7 in window count and gradient steps}} \\
 Stride 7, covariates        & -- & 1.335 & 1.553 & 1.490 \\
@@ -710,10 +710,12 @@ The MLP, the LSTM and S4D reproduce every Mamba result
         no consistent sign (Table~\ref{tab:m5-dispersion}).
   \item \textbf{Phase diversity is enough.} Keeping stride~7 but drawing a
         random window offset for each series, so that every series still
-        trains a single weekday but the population covers all seven, restores
-        the phase in every run and matches stride~5 (MLP 0.767 / 0.575, LSTM
-        0.753 / 0.569, against 0.762 / 0.574 and 0.744 / 0.570), with the same
-        number of windows. Uniformly random windows do the same. The positional
+        trains a single weekday but the population covers all seven, removes
+        the two-day rotation in every run of every family and matches
+        stride~5 with the same number of windows: MLP 0.767 / 0.575 and LSTM
+        0.753 / 0.569, against 0.762 / 0.574 and 0.744 / 0.570; S4D 1.008 /
+        0.595, against 0.980 / 0.595 at stride~5 on the same seeds. Uniformly
+        random windows do the same. The positional
         shortcut needs the phase to be constant across the whole training set;
         a constant per series is not enough.
 \end{itemize}
@@ -722,7 +724,9 @@ The MLP, the LSTM and S4D reproduce every Mamba result
 without covariates it scores 0.82--1.03, against 0.71--0.84 for the other
 families, and its fingerprint is off by a day in some runs. Our S4D variant
 does not recover the weekly phase reliably from the input alone, which is
-the reading a coprime stride forces. With covariates it matches the other
+the reading a coprime stride forces (four of ten stride-5 runs and five of six
+stride-8 runs are a day off; so are six of the twelve remedy runs, and none
+with covariates). With covariates it matches the other
 families, and its aligned stride-7 model without covariates (0.591) is as good
 as theirs, because there the phase is supplied by output position. For S4D
 the stride-7 versus stride-5 contrast without covariates therefore mixes

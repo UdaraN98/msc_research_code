@@ -471,8 +471,8 @@ Stride 8 ($g = 1$)          & -- & 0.779 / 0.590 & 0.764 / 0.587 & 1.026 / 0.615
 Stride 1 ($g = 1$)          & -- & 0.734 / 0.568 & 0.707 / 0.550 & 0.816 / 0.578 \\
 \midrule
 \multicolumn{5}{l}{\emph{Remedies at stride 7}} \\
-Random offset per series    & -- & 0.767 / 0.575 & 0.753 / 0.569 & \todo{S4D} \\
-Uniformly random windows    & -- & 0.770 / 0.580 & 0.757 / 0.584 & \todo{S4D} \\
+Random offset per series    & -- & 0.767 / 0.575 & 0.753 / 0.569 & 1.008 / 0.595 \\
+Uniformly random windows    & -- & 0.770 / 0.580 & 0.757 / 0.584 & 1.011 / 0.616 \\
 \midrule
 \multicolumn{5}{l}{\emph{Matched to stride 7 in window count and gradient steps}} \\
 Stride 7, covariates        & -- & 1.335 & 1.553 & 1.490 \\
@@ -503,9 +503,11 @@ The MLP, the LSTM and S4D reproduce every Mamba result
 stride 7 and the same number of windows. With a random offset per series, each
 series still trains on a single weekday, but different series train on
 different weekdays, so the training set as a whole covers all seven. That is
-enough: every run is correctly phased, and the MLP (0.767 / 0.575) and the LSTM
-(0.753 / 0.569) match stride 5 (0.762 / 0.574 and 0.744 / 0.570). Uniformly
-random window positions do the same. The positional shortcut needs the phase to
+enough: no run in any family shows the two-day rotation, and the MLP
+(0.767 / 0.575) and the LSTM (0.753 / 0.569) match stride 5 (0.762 / 0.574 and
+0.744 / 0.570). S4D does too: 1.008 / 0.595 against 0.980 / 0.595 at stride 5 on
+the same three seeds. Uniformly random window positions do the same (S4D
+1.011 / 0.616). The positional shortcut needs the phase to
 be constant across the whole training set; constant within each series is not
 enough. In practice this means the stride need not change at all: shifting
 each series' sampling grid by a random offset removes the failure.
@@ -514,7 +516,9 @@ each series' sampling grid by a random offset removes the failure.
 Without covariates it scores 0.82--1.03, against 0.71--0.84 for the other
 families, and its fingerprint is off by a day in some runs. This S4D variant
 does not reliably recover the weekly phase from the input alone, which is the
-reading a coprime stride forces. With covariates it matches the other families,
+reading a coprime stride forces: four of ten stride-5 runs and five of six
+stride-8 runs are a day off, as are six of the twelve S4D remedy runs, and no
+run with covariates. With covariates it matches the other families,
 and its aligned stride-7 model without covariates (0.591) is as good as theirs,
 because there output position supplies the phase. For S4D the stride-7 versus
 stride-5 contrast without covariates therefore mixes aliasing with this
@@ -630,8 +634,8 @@ every family and dataset tested so far.
   \item \textbf{The sampling is the fix.} A stride coprime with the seasonal
         period removes the failure, and so does keeping the aliased stride but
         giving each series its own random window offset: the training set needs
-        phase diversity, not phase coverage within every series. Both restored
-        the phase on every model tested, and matching the window count shows
+        phase diversity, not phase coverage within every series. Both removed
+        the aliased rotation in every family tested, and matching the window count shows
         that the gain is not a data-volume effect.
   \item \textbf{Covariates are a refinement, not a remedy.} Calendar covariates
         help substantially and reliably only once the stride is coprime. Under

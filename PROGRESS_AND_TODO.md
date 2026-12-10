@@ -252,7 +252,7 @@ To do:
   - Dispersion: SD ratio s7 vs s5 is 6.9 / 22.6 / 17.8 / 7.4 (Mamba / MLP / LSTM / S4D), p = 0.004 each; O1–O2 r = 0.97–0.99.
   - Covariates hurt 14/20 seeds (p = 0.12).
   - Aligned effect −0.015 to −0.025, SD ≤ 0.019. Mamba aligned O1–O2 r = 0.02.
-- **Remedies (new claim):** a random per-series offset at stride 7 = stride 5 (MLP 0.767 / 0.575; LSTM 0.753 / 0.569); uniform windows the same. S4D remedies are finishing on the pod (lanes `rem_s1`, `rem_s7`, `fast`); the table has `\todo{S4D}`.
+- **Remedies (new claim):** a random per-series offset at stride 7 = stride 5 (MLP 0.767 / 0.575; LSTM 0.753 / 0.569); uniform windows the same. S4D (3 seeds × 2 origins, A40, 10 Dec): random offset 1.008 / 0.595, uniform 1.011 / 0.616, vs S4D stride 5 on the same seeds 0.980 / 0.595. No run has the −2 rotation; 6/12 no-cov runs are ±1 day off (S4D's own weakness: stride 5 4/10, stride 8 5/6); all cov runs shift 0. **All planned development runs are complete.**
 - **Electricity, four families:** on-phase ≤ coprime everywhere; off-phase grows with g. The covariate sign is set by family (MLP +, LSTM −) or by seed (S4D, Mamba: SD ratio 8.1).
 - **Lesson:** the pod runner reuses only same-SHA summaries, so Mac uploads at a newer SHA were re-run. Device-equivalence is confirmed on 30 duplicate runs (≤ 2.2e-4).
 
