@@ -194,7 +194,7 @@ trainable & \code{erm}                       & 1.8040 & $+1.313$ & $[1.089,\ 1.5
 \bottomrule
 \end{tabular}
 \caption{Reconciliation on CA\_1: seed-mean WRMSSE over seeds $\{42, 1, 7\}$ on
-the final window. $\Delta$ and its interval come from the joint circular block
+window O3. $\Delta$ and its interval come from the joint circular block
 bootstrap of the seed-averaged difference. ``Worse'' methods are also
 significantly worse on each of the three seeds individually.
 Source: \code{artifacts/G15\_study/r2\_significance.md}.}
@@ -349,9 +349,9 @@ one may be measuring the defect.
         is reported as a finding on CA\_1 only. A hierarchy with many distinct
         aggregates, such as the Australian domestic tourism data, would be needed
         to test the general claim.
-  \item \textbf{One evaluation window.} The study was run on the final window
-        only. Unlike the stride study of Chapter~5, it was not repeated on the
-        development windows.
+  \item \textbf{One evaluation window.} The study was run on window O3
+        only. Unlike the stride study of Chapter~5, it was not repeated at the
+        earlier origins O1 and O2.
   \item \textbf{In-sample residuals for $\mathbf{W}$.} The backbone was trained
         on the training and validation periods together (the protocol in force
         when this study was run), so the validation-window residuals used for

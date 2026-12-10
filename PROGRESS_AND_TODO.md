@@ -109,7 +109,7 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` to do
 3. [x] More seeds on the headline cells: fast families to 10 seeds; Mamba to 5 (add 3, 11).
 4. [x] Electricity all-hour evaluation (the only real-data partial-aliasing test). If it slips, restrict partial-aliasing claims to synthetic data.
 5. [x] Remaining remedy cells (random offset, uniform). All families done 10 Dec.
-6. [ ] **Freeze, then open the held-back window** (headline cells + baselines).
+6. [—] ~~Freeze, then open the held-back window~~. **Dropped 10 Dec (user decision):** the stride study reports O1/O2 only; the limitation is stated in the paper and thesis Ch. 3/8.
 7. [ ] PatchTST only if time remains.
 
 ### New code / analysis from the review
@@ -119,20 +119,20 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` to do
 - [x] `best_shift_mod7` in the run summary (shifts wrap mod 7).
 - [x] **Phase-stratified detection test** (merged 8f874a1; `artifacts/detection/`). Within-model test over-rejects (coprime models are slightly phase-dependent); control-calibrated test: size 0.03–0.07, power 1.00 for all g > 1 (P = 7, 12, 24). NN5: known-set contrast bound ≥ 0.44 aliased vs ≤ 0.01 coprime; blind coset scan finds the trained weekday in every aliased cell. Was: (`predict_at` from P consecutive issue days, permutation null over residues), calibrated for size/power on synthetic data; audit N-BEATS and the clustered LSTM with it.
 - [ ] Optional ablation: zero-init the per-slot biases; does the M5 seed dependence shrink?
-- [ ] Look for M5 d_1942–1969 labels (MOFC site); otherwise report O3 as previously seen.
+- [—] ~~Look for M5 d_1942–1969 labels~~ (no held-back window any more).
 - [x] `refs.bib`: connectedness (Weeks & Williams 1964, DOI checked; Searle 1987; AKM 1999; Abowd et al. 2002). Cited after Prop. 2 in the paper and Ch. 5.
 
 ### Writing
 - [x] Thesis Ch. 2 (background), Ch. 3 (framework), Ch. 4 (baselines and SSMs), Ch. 6 (reconciliation), Ch. 7 (reproducibility).
 - [x] Thesis Ch. 4: corrected LSTM numbers and the dev-origin comparison table. Mamba and LightGBM trade places across O1/O2, so the claim is parity.
-- [~] Thesis Ch. 5 (stride aliasing): all development results in, including electricity, remedies, families, library table and prevalence; O3 to add after the freeze.
-- [~] Thesis Ch. 1, 8, 9: drafted 10 Dec; O3 sentences marked `\todo`.
+- [~] Thesis Ch. 5 (stride aliasing): all results in, including electricity, remedies, families, library table and prevalence.
+- [x] Thesis Ch. 1, 8, 9: drafted 10 Dec. Only `\todo` left: publication details in Ch. 1.
 - [x] Paper outline (`paper/OUTLINE.md`).
 - [~] Paper LaTeX draft (`paper/main.tex`):
   - [x] abstract (provisional), §3 theory, §4 design;
   - [x] results sections (development origins);
   - [x] introduction narrative, related work (§2), library-defaults table, anchoring and prevalence (§6), mechanism paragraph updated with seed 7 (10 Dec);
-  - [ ] O3 results after the freeze.
+  - [x] no O3 section (held-back window dropped).
 - [x] References: Saleem et al. and S-Mamba authors completed. Entries with an `xverify` field in `refs.bib` (Brigato, TFB, Bi-Mamba+, Mamba4Cast, Time-MoE, TgDLF2.0) still need their author lists checked.
 - [ ] First Overleaf compile of the thesis and the paper (no local TeX on the Mac). The thesis now defines `\todo`.
 
@@ -261,5 +261,5 @@ To do:
 ## 3. Risks
 
 - **Partial aliasing on real data:** now shown on electricity (MLP, LSTM). F4 ("covariates make partial aliasing worse") holds for the MLP and the synthetic MLP only. The robust claim is that the off-phase covariate effect is unidentified (sign varies by seed on M5, by family on electricity).
-- **Scope.** The GPU queue above is ≈ 4–5 days of continuous compute. Items 6–7 may slip past the 13 Dec freeze into the pre-submission phase (Jan–Feb 2027).
+- **Scope.** The GPU queue above is ≈ 4–5 days of continuous compute. Item 6 (O3) was dropped on 10 Dec; item 7 (PatchTST) is not run.
 - **Novelty.** Same-group follow-up work by Saleem et al. (they list LSTM/TCN/Transformer as future work) could pre-empt the deep-model angle. The SSM/M5 and covariate angles are safer.

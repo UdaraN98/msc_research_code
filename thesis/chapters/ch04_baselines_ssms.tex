@@ -4,8 +4,6 @@
 %   artifacts/audit/BASELINE_AUDIT.md + artifacts/audit/summary_full.csv (corrected
 %   baselines), artifacts/G15_study/seed_*/reconciliation_study.md (posthoc_bu rows
 %   = corrected Mamba), STAGE1_RESULTS.md, PHASE0_FINDINGS.md.
-% TODO after the freeze: add development-origin (O1/O2) results from batch C and
-%   the stride study, and the final O3 results.
 \chapter{Baselines and State Space Models}
 \label{ch:baselines}
 
@@ -22,10 +20,10 @@ early, very poor results came from the weekly-phase defect analysed in
 Chapter~5, not from the architecture. Second, an audit found that two of the four
 baselines were broken, one by a coding error and one by a library default.
 
-All results in this chapter are for store CA\_1 on the final window O3
+All results in this chapter are for store CA\_1 on window O3
 (Table~\ref{tab:origins}), under the original training protocol of
-Chapter~\ref{ch:framework}. Results on the development origins are reported in
-Chapter~5.
+Chapter~\ref{ch:framework}, unless they are marked as results at the earlier
+origins O1 and O2. The stride study at O1 and O2 is reported in Chapter~5.
 
 % ─────────────────────────────────────────────────────────────────────────────
 \section{Baselines}
@@ -57,9 +55,9 @@ ended before the validation window. Its 28 forecasts therefore covered the
 validation period, 29 to 56 days ahead, but were scored against the test
 period. The offset is a whole number of weeks, so the weekly pattern stayed in
 phase and nothing looked wrong. The corrected model forecasts from the end of
-the validation window, as every other model does. On the development windows its
+the validation window, as every other model does. On the earlier windows O1 and O2 its
 corrected WRMSSE is $0.824 \pm 0.005$ (O1) and $0.764 \pm 0.015$ (O2)
-(Table~\ref{tab:dev-origins}); its final-window result follows the freeze. The
+(Table~\ref{tab:dev-origins}); it was not re-run at O3. The
 June figure of 0.760 is retained below only as a record.
 
 \paragraph{N-BEATS.} The interpretable N-BEATS
@@ -115,11 +113,11 @@ N-BEATS                       & 1.602 & 1.953 & 1.843 & 1.771 & 0.840 \\
 Clustered LSTM (misaligned)   & 0.760 & 0.730 & 0.739 & 0.767 & 0.804 \\
 \bottomrule
 \end{tabular}
-\caption{Baselines on CA\_1, final window. Level columns are RMSSE; ``Items''
+\caption{Baselines on CA\_1, window O3. Level columns are RMSSE; ``Items''
 is the bottom level. LightGBM and the clustered LSTM are single runs. N-BEATS
 reports the mean and range over seeds 42, 1 and 7 (0.751, 0.740, 0.881).
-The clustered LSTM's corrected final-window result is pending (TODO: after the
-freeze); its development-window results are in Table~\ref{tab:dev-origins}.}
+The clustered LSTM's corrected model was run at O1 and O2 only
+(Table~\ref{tab:dev-origins}).}
 \label{tab:baselines}
 \end{table}
 
@@ -182,7 +180,7 @@ S4D, 22 features       & 1.345 & --- & --- \\
 LightGBM (reference)   & 0.495 & 0.291 & 0.795 \\
 \bottomrule
 \end{tabular}
-\caption{State space models as first reported (single seed, final window).
+\caption{State space models as first reported (single seed, window O3).
 All were affected by the weekly-phase defect of Chapter~5.}
 \label{tab:ssm-first}
 \end{table}
@@ -232,7 +230,7 @@ LightGBM (48 features)                 & 0.495 & \textbf{0.291} & 0.419 & \textb
 Mamba, as first trained                & 1.282 & 1.498 & --- & --- & 0.831 \\
 \bottomrule
 \end{tabular}
-\caption{Corrected Mamba against LightGBM on the final window. Mamba values are
+\caption{Corrected Mamba against LightGBM on window O3. Mamba values are
 the mean over seeds 42, 1 and 7 (seed WRMSSEs 0.487, 0.494, 0.493). The
 corrected model was trained for 15 epochs with the 11 distinct aggregate series
 oversampled (Chapter~\ref{ch:reconciliation}). Every seed's forecast is
@@ -257,10 +255,10 @@ engineered features, including the rolling demand statistics that dominate its
 own feature-importance ranking. Mamba reads only an item's sales history and
 the calendar.
 
-\subsection{On the development windows}
+\subsection{On the earlier windows O1 and O2}
 
-The comparison above uses the final window only. Table~\ref{tab:dev-origins}
-repeats it on the two development windows of Table~\ref{tab:origins}, where every
+The comparison above uses window O3 only. Table~\ref{tab:dev-origins}
+repeats it on the two earlier windows O1 and O2 of Table~\ref{tab:origins}, where every
 model is retrained with the training data ending before each window. Mamba here
 is the stride-study configuration of Chapter~5: stride~5 with covariates, a
 fixed 10 epochs, and no oversampled aggregate series. It is therefore slightly
@@ -280,7 +278,7 @@ Clustered LSTM (corrected)   & $0.824 \pm 0.005$ & $0.764 \pm 0.015$ \\
 N-BEATS (corrected)          & $0.834 \pm 0.055$ & $0.796 \pm 0.060$ \\
 \bottomrule
 \end{tabular}
-\caption{WRMSSE on the development windows. Baselines are mean $\pm$ standard
+\caption{WRMSSE on the earlier windows O1 and O2. Baselines are mean $\pm$ standard
 deviation over seeds 42, 1 and 7; ETS is deterministic. Paired tests in
 \code{artifacts/stride\_study/stride\_study.md}.}
 \label{tab:dev-origins}
@@ -336,8 +334,8 @@ covariates reaches parity with a strong LightGBM model built on forty-eight
 engineered features ($0.491 \pm 0.004$ against $0.495$ WRMSSE). It is the most
 seed-stable result in the project. It ranks clearly ahead of corrected
 exponential smoothing with MinTrace (0.576) and N-BEATS (0.791), and on the
-development windows it is significantly better than the corrected clustered
-LSTM and N-BEATS. Its advantage over LightGBM is not uniform: on the development
-windows the two trade places, so the defensible claim is parity. The state space models' poor first results came from how their
+earlier windows O1 and O2 it is significantly better than the corrected clustered
+LSTM and N-BEATS. Its advantage over LightGBM is not uniform: on the earlier
+windows O1 and O2 the two trade places, so the defensible claim is parity. The state space models' poor first results came from how their
 training windows were sampled, not from the architecture. Chapter~5 studies that
 failure in its own right.

@@ -12,7 +12,7 @@ harness shared by the remaining chapters. Three choices made here shape how
 every later result should be read:
 \begin{itemize}[noitemsep]
   \item the study is confined to a single store;
-  \item design decisions are taken on earlier \emph{development} windows, and the final test window is held back;
+  \item the stride study is evaluated on two earlier windows, not on the window where its defect was found;
   \item significance is tested on the evaluation metric itself.
 \end{itemize}
 
@@ -99,21 +99,22 @@ hour: a 24-way hour-of-day one-hot and a 7-way day-of-week one-hot.
 \section{Evaluation design}
 \label{sec:evaluation-design}
 
-\subsection{Rolling origins and a held-back final window}
+\subsection{Rolling origins}
 
 Early in this project every model was scored on a single 28-day window, the
 last one in the data. The weekly-phase defect of Chapter~5 was then discovered
 on that same window. Any design decision informed by that discovery has in
 effect been selected on the test set.
 
-To separate design from evaluation, the later experiments use three
-non-overlapping forecast origins (Table~\ref{tab:origins}). Two
-\emph{development} origins, O1 and O2, are used for every design decision. The
-final window, O3, is held back: the batch runner refuses to evaluate on it
-without an explicit override, so the stride study opens it once, after the
-design is frozen. Because O3 was already used before this design existed, it is
-a held-back window rather than a pristine one; the NN5 final origin is the only
-window in this thesis that no experiment has seen.
+To separate the finding from its evaluation, the stride study uses two earlier,
+non-overlapping forecast origins, O1 and O2 (Table~\ref{tab:origins}). Neither
+played any part in finding the defect, and every stride-study result is
+reported at both. The study does not use O3: the batch runner refuses to
+evaluate on it without an explicit override. There is no further held-out
+window. Some design choices in the stride study, such as the aligned control
+and the remedy cells, were added after seeing results at O1 and O2, so those
+two origins serve both to develop and to evaluate the study; this is listed
+among the limitations (Chapter~\ref{ch:discussion}).
 
 \begin{table}[H]
 \centering
@@ -122,18 +123,17 @@ window in this thesis that no experiment has seen.
 \toprule
 Origin & Training data ends & Validation window & Test window \\
 \midrule
-O1 (development) & 31 Jan 2016 & 1--28 Feb 2016  & 29 Feb -- 27 Mar 2016 \\
-O2 (development) & 28 Feb 2016 & 29 Feb -- 27 Mar 2016 & 28 Mar -- 24 Apr 2016 \\
-O3 (final; previously seen) & 27 Mar 2016 & 28 Mar -- 24 Apr 2016 & 25 Apr -- 22 May 2016 \\
+O1 & 31 Jan 2016 & 1--28 Feb 2016  & 29 Feb -- 27 Mar 2016 \\
+O2 & 28 Feb 2016 & 29 Feb -- 27 Mar 2016 & 28 Mar -- 24 Apr 2016 \\
+O3 (original test window) & 27 Mar 2016 & 28 Mar -- 24 Apr 2016 & 25 Apr -- 22 May 2016 \\
 \bottomrule
 \end{tabular}
 \caption{M5 rolling origins (days d\_1858--1885, d\_1886--1913 and
 d\_1914--1941). O3 is the M5 public-leaderboard (validation) window, not the
 private evaluation window d\_1942--1969, whose labels are not in the Kaggle
 release. It is the window used by the experiments of Chapters~4 and~6, which
-predate the rolling-origin design, so it is a previously seen window: it is
-held back from the stride-study design decisions, but it is not a pristine test
-set.}
+predate the rolling-origin design, and the window on which the phase defect was
+found. The stride study of Chapter~5 uses O1 and O2 only.}
 \label{tab:origins}
 \end{table}
 

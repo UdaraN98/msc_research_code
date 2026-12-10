@@ -1,6 +1,5 @@
 % Chapter 1 — Introduction
-% Drafted 10 Dec 2026, before the freeze.  Final-window numbers are added
-% after the held-back window (O3) is opened.
+% Drafted 10 Dec 2026.
 \chapter{Introduction}
 \label{ch:introduction}
 
@@ -100,8 +99,8 @@ The study is confined to one Walmart store, CA\_1, with 3{,}049 items and a
 twelve-level hierarchy. This is a deliberate limit on compute: every
 conclusion about stride aliasing concerns the sampling pipeline, not the scale
 of the data, and the electricity and NN5 experiments test it on other data.
-Design decisions were made on two development windows, and a final window was
-held back until the design was frozen (Chapter~\ref{ch:framework}). Sequence
+The stride study is evaluated at two rolling origins that precede the window
+on which the defect was found (Chapter~\ref{ch:framework}). Sequence
 models train for a fixed ten epochs. Significance is tested on the evaluation
 metric itself.
 

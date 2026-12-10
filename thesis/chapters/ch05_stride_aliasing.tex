@@ -3,7 +3,6 @@
 %   artifacts/stride_study/ (aggregator), artifacts/mechanism/covariate_mechanism.md,
 %   NN5 aggregator output, research_notes/Stride aliasing prevalence/,
 %   paper/main.tex §3 (theory shared with the paper).
-% Numbers marked TODO/provisional are updated at the freeze.
 \chapter{Stride Aliasing}
 \label{ch:stride}
 
@@ -151,7 +150,7 @@ origins, one per phase, under three seeds.
 \paragraph{M5.} Four families (Mamba, S4D, an LSTM and an MLP, all in the
 same direct multi-step framework) are trained on CA\_1 in a $2 \times 2$ design:
 stride $\{7, 5\}$ $\times$ calendar covariates $\{$off, on$\}$. Every cell uses
-a fixed 10 epochs, held-out validation, and the development origins O1 and O2
+a fixed 10 epochs, held-out validation, and the origins O1 and O2
 (Table~\ref{tab:origins}). The $2 \times 2$ cells and the aligned control below
 use seeds 42, 1, 7, 3 and 11 at both origins in every family. Further cells,
 for the three faster families with seeds 42, 1 and 7:
@@ -167,7 +166,7 @@ for the three faster families with seeds 42, 1 and 7:
 
 \paragraph{NN5.} The NN5 competition data: daily cash withdrawals at 111
 ATMs, $P = 7$, horizon 28 days. Strides 7, 14, 5 and 8 are crossed with
-covariates on and off, for the MLP, LSTM and S4D families, at two development
+covariates on and off, for the MLP, LSTM and S4D families, at two evaluation
 origins; strides 5, 7 and 8 have ten seeds, the others three. Forecasts are
 issued from each day of a test week, so all seven weekday phases are evaluated.
 
@@ -240,7 +239,7 @@ Stride 5, no cov.   & 0.828, 0.852, 0.844, 0.820, 0.869 & 0.817, 0.826, 0.810, 0
 Stride 5, cov.      & 0.570, 0.588, 0.589, 0.579, 0.596 & 0.585, 0.543, 0.551, 0.578, 0.510 & 0 \\
 \bottomrule
 \end{tabular}
-\caption{Mamba WRMSSE on the M5 development origins, by seed (42, 1, 7, 3,
+\caption{Mamba WRMSSE on the M5 evaluation origins, by seed (42, 1, 7, 3,
 11). Shifts are reported modulo 7 on $\{-3,\dots,3\}$ (a logged $+4$ is
 $-3$). The aligned rows are the training-time control of
 Section~\ref{sec:stride-aligned}. All 60 runs complete.}
@@ -418,7 +417,7 @@ Stride 5 ($g = 1$): none $\to$ covariates  & $0.641 \to 0.601$ & $0.846 \to 0.62
 Stride 8 ($g = 1$): none $\to$ covariates  & $0.699 \to 0.628$ & $0.926 \to 0.643$ & $0.923 \to 0.657$ \\
 \bottomrule
 \end{tabular}
-\caption{NN5 mean RMSSE over two development origins and ten seeds (stride 14:
+\caption{NN5 mean RMSSE over two evaluation origins and ten seeds (stride 14:
 three seeds).}
 \label{tab:stride-nn5}
 \end{table}
@@ -488,7 +487,7 @@ Stride 7, covariates        & -- & 1.335 & 1.553 & 1.490 \\
 Stride 5                    & -- & 0.780 / 0.575 & 0.779 / 0.591 & 1.045 / 0.621 \\
 \bottomrule
 \end{tabular}
-\caption{M5 CA\_1 mean WRMSSE, without / with covariates, over the development
+\caption{M5 CA\_1 mean WRMSSE, without / with covariates, over the evaluation
 origins and seeds (strides 7, 5 and aligned: five seeds $\times$ two origins;
 other rows: three seeds $\times$ two origins). Bold: best cell without
 covariates.}
@@ -595,8 +594,6 @@ some families the direction depends on the seed. Under non-identification the
 data do not fix the off-phase effect: on this dataset the architecture fixes it
 for two families and the seed for the other two.
 
-\todo{PatchTST if run, and the final window: add after the freeze.}
-
 % ─────────────────────────────────────────────────────────────────────────────
 \section{Detection and prevalence}
 \label{sec:stride-detection}
@@ -680,9 +677,8 @@ coverage is rarely discussed and, in none of these cases, reported.
 % ─────────────────────────────────────────────────────────────────────────────
 \section{Discussion}
 
-Four conclusions follow. The remaining runs (further seeds, remedies and the
-final window) may change the magnitudes; the directions below are the same in
-every family and dataset tested so far.
+Four conclusions follow. The directions below are the same in every family
+and dataset tested, and at both origins.
 \begin{enumerate}[noitemsep]
   \item \textbf{The failure is off-phase.} An aliased model is as accurate as
         a correctly trained one from its trained phases, on three datasets and

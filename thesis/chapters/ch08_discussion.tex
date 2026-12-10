@@ -1,6 +1,5 @@
 % Chapter 8 — Discussion and limitations
-% Drafted 10 Dec 2026, before the freeze.  Final-window (O3) results are added
-% where marked.
+% Drafted 10 Dec 2026.
 \chapter{Discussion and Limitations}
 \label{ch:discussion}
 
@@ -71,7 +70,7 @@ Mamba's parity with LightGBM is a statement about one store, at one horizon,
 with fifteen calendar covariates against forty-eight engineered features. It
 shows that a sequence model reading the raw series can reach the accuracy of
 the established approach on this data. It does not show that it is better, and
-on the development windows the two trade places. The other families in the
+at the earlier origins O1 and O2 the two trade places. The other families in the
 stride study (S4D, an LSTM, an MLP) reached similar accuracy at coprime
 strides with covariates, so the parity result reflects the sampling and
 covariate design at least as much as the architecture.
@@ -86,11 +85,15 @@ needed to test whether reconciliation helps deep forecasters in general.
   \item \textbf{One store.} All M5 results are for CA\_1. The stride-aliasing
         results are replicated on NN5 and on electricity load, so the mechanism
         does not rest on this store. The parity and reconciliation results do.
-  \item \textbf{Final window.} The M5 final window is the public-leaderboard
-        window, and it was used before this study began, so it is reported as a
-        previously seen window. Only the NN5 final origin is unseen.
-        \todo{Add the final-window results and whether they confirm the
-        development-window findings.}
+  \item \textbf{No separate held-out window.} The stride study is evaluated
+        at two origins that played no part in finding the defect, but some of
+        its design choices, such as the aligned control and the remedy cells,
+        were added after seeing results at those origins. The qualitative
+        findings hold at both origins, in every family and on every dataset;
+        their magnitudes have not been confirmed on a further window. The
+        parity and reconciliation results of Chapters~\ref{ch:baselines}
+        and~\ref{ch:reconciliation} rest mainly on O3, the window on which the
+        defect was found.
   \item \textbf{Seeds.} The M5 headline cells use five seeds on two origins;
         other cells use three. Seed-level statistics with three seeds cannot
         reach conventional significance on their own.

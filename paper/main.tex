@@ -1,9 +1,10 @@
 % Paper draft — stride aliasing in state space forecasters.
 % Target: International Journal of Forecasting (elsarticle class on submission).
 % Status (10 Dec 2026): abstract, contributions, §3 theory, §4 design and all
-% development results drafted (M5: four families x five seeds on the headline
+% results drafted (M5: four families x five seeds on the headline
 % cells; NN5: ten seeds; electricity: four families; remedies); introduction,
-% related work and library/prevalence section drafted.  Held-back window TODO.  Headline reframed after the phase-aligned
+% related work and library/prevalence section drafted.  No held-back window
+% (dropped 10 Dec): results are on the two evaluation origins.  Headline reframed after the phase-aligned
 % control: aliasing is an off-phase (deployment) failure.
 \documentclass[11pt,a4paper]{article}
 \usepackage[margin=2.5cm]{geometry}
@@ -365,7 +366,7 @@ is intermediate between the two regimes (Section~\ref{sec:results}).
 
 Now let the forecaster also receive a known-future calendar covariate for each
 output slot. Write $\phi(t) = \mathbf{e}_{t \bmod P} \in \{0,1\}^P$ for the
-one-hot phase indicator; for weekly data this is the day-of-week dummy. All five
+one-hot phase indicator; for weekly data this is the day-of-week dummy. All four
 of our model families use the same design. A direct head with a separate bias
 $b_h$ for each slot is combined with a single covariate head that is
 \emph{shared across slots} and applied to each slot's own calendar row. Keeping
@@ -464,7 +465,7 @@ predict a sign, and the majority-harmful pattern on M5 is not significant.
 Switching the covariate input off at inference, on the trained Mamba models,
 separates the two routes by which covariates act
 (\code{artifacts/mechanism/covariate\_mechanism.md}; seeds 42, 1 and 7, both
-development origins).
+evaluation origins).
 
 \emph{At stride~5}, removing the calendar input costs $0.33$--$0.40$ WRMSSE in
 all six runs. The covariate term tracks the weekly pattern that the backbone
@@ -517,31 +518,29 @@ horizon 28. The design factors are:
   \item remedy cells: random per-series window offsets, uniformly random
         windows, and stride~1;
   \item model families: Mamba~\citep{gu2023mamba}, S4D~\citep{gu2022s4d}, an
-        LSTM, an MLP and a PatchTST-style transformer, all sharing one
+        LSTM and an MLP, all sharing one
         direct multi-step framework with per-slot output biases and a
         zero-initialised covariate head shared across slots~\eqref{eq:covhead}.
 \end{itemize}
 Models train for a fixed 10 epochs, on held-out validation, with seeds
-$\{42, 1, 7\}$ on both development origins; the $2 \times 2$ and aligned cells
+$\{42, 1, 7\}$ on both evaluation origins; the $2 \times 2$ and aligned cells
 add seeds 3 and 11, so they have five seeds $\times$ two origins in every
-family. Two development origins (test windows 29 Feb -- 27 Mar and
-28 Mar -- 24 Apr 2016) are used throughout. The final window (25 Apr -- 22 May
-2016, the M5 public-leaderboard window) is held back from all stride-study
-decisions until the design is frozen; it was used in earlier work on this
-store, so it is reported as a previously seen window. The NN5 final origin has
-never been evaluated.
-\todo{Use the M5 private evaluation window (d\_1942--1969) as the final window if its labels can be obtained.}
+family. Two evaluation origins (test windows 29 Feb -- 27 Mar and
+28 Mar -- 24 Apr 2016) are used throughout. The defect was first found on a
+later window (25 Apr -- 22 May 2016, the M5 public-leaderboard window), which
+the stride study does not use, so neither evaluation origin played a part in
+finding it.
 
 \paragraph{Electricity.} Hourly load of 100 Portuguese clients from the UCI
 data~\citep{trindade2015electricity} ($P = 24$, horizon 24 hours), with strides $\{24, 12, 8\}$ ($g = 24, 12,
 8$) and the coprime controls $\{23, 25\}$, with and without hour-of-day and
 day-of-week covariates. Forecasts are issued from every hour of a test day, so
 every phase is evaluated; the hours on which training contexts ended are
-recorded for each run. Two development origins, seeds $\{42, 1, 7\}$.
+recorded for each run. Two evaluation origins, seeds $\{42, 1, 7\}$.
 
 \paragraph{NN5.} Daily cash withdrawals at 111 ATMs~\citep{bentaieb2012review} ($P = 7$), with strides
 $\{7, 5, 8, 14\}$ and the aligned grid at stride 7, with and without
-covariates, horizon 28, issued from every day of a test week. Two development
+covariates, horizon 28, issued from every day of a test week. Two evaluation
 origins; ten seeds for strides 5, 7 and 8, three for the others.
 
 \paragraph{Hardware.} Runs were made on Apple MPS and on an NVIDIA A40 (CUDA).
@@ -564,8 +563,6 @@ pooled; a seed that exists on both is counted once.
 % ═════════════════════════════════════════════════════════════════════════════
 \section{Results}
 \label{sec:results}
-\todo{All numbers are provisional until the freeze (development origins only).
-PatchTST is not run.}
 
 \subsection{Synthetic data: dose--response and exact rotation}
 
@@ -586,7 +583,7 @@ Only at $g = 1$ do they help, from 0.076 to 0.052.
 \subsection{M5: stride, covariates and seed dependence}
 
 Table~\ref{tab:m5-2x2} gives the $2 \times 2$ design for Mamba on the two
-development origins.
+evaluation origins.
 
 \begin{table}[h]
 \centering\small
@@ -770,7 +767,7 @@ Stride 5 ($g{=}1$): none $\to$ covariates  & $0.641 \to \mathbf{0.601}$ & $0.846
 Stride 8 ($g{=}1$): none $\to$ covariates  & $0.699 \to \mathbf{0.628}$ & $0.926 \to \mathbf{0.643}$ & $0.923 \to \mathbf{0.657}$ \\
 \bottomrule
 \end{tabular}
-\caption{NN5 mean RMSSE over two development origins and ten seeds (stride 14:
+\caption{NN5 mean RMSSE over two evaluation origins and ten seeds (stride 14:
 three seeds), forecasts issued from every day of the test week.}
 \label{tab:nn5}
 \end{table}
@@ -805,7 +802,7 @@ S4D  & 0.631 / 0.614 & 1.197 / 1.166 & 0.872 & 0.620 \\
 \bottomrule
 \end{tabular}
 \caption{NN5 mean RMSSE by issue day. Stride-7 entries are without / with
-covariates. Two development origins, ten seeds.}
+covariates. Two evaluation origins, ten seeds.}
 \label{tab:nn5-phase}
 \end{table}
 
@@ -833,7 +830,7 @@ Stride 7, covariates        & -- & 1.335 & 1.553 & 1.490 \\
 Stride 5                    & -- & 0.780 / 0.575 & 0.779 / 0.591 & 1.045 / 0.621 \\
 \bottomrule
 \end{tabular}
-\caption{M5 CA\_1 mean WRMSSE, without / with covariates, over the development
+\caption{M5 CA\_1 mean WRMSSE, without / with covariates, over the evaluation
 origins and seeds. Strides 7, 5 and aligned: five seeds $\times$ two origins.
 Other rows: three seeds $\times$ two origins. Bold: best cell without
 covariates.}
@@ -1077,8 +1074,13 @@ integer periods only (non-integer periods break the gcd
 rule~\citep{saleem2026phase}); partial aliasing on real data rests on one
 electricity dataset (four families, three seeds). The S4D variant used here does
 not recover the phase from its input without covariates, which inflates its
-coprime-stride baselines (Section~\ref{sec:m5-families}). The M5 final window is the public-leaderboard window and
-was used before this study, so only the NN5 final origin is unseen.
+coprime-stride baselines (Section~\ref{sec:m5-families}). There is no
+separate held-out window: the two evaluation origins precede the window on
+which the defect was found, but some design choices, such as adding the
+aligned control and the remedy cells, were made after seeing results on them.
+The qualitative findings are the same at both origins, in every family and
+dataset; the magnitudes have not been confirmed on a further window. A
+transformer family was not run.
 
 \section{Conclusion}
 Stride aliasing is not a model that is uniformly worse. It is a model that is
