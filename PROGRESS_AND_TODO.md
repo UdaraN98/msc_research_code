@@ -246,6 +246,16 @@ To do:
 - **NN5, 10 seeds:** tables updated. The off-phase covariate SD is 0.009–0.013, the same order as coprime (ratios 0.3–2.2). "Ratio below 1" is no longer stated.
 - **Still to fold in:** Mamba seeds 3/11 at s5 and aligned O2, S4D seeds 3/11, electricity S4D (1 seed so far) and Mamba, remedies.
 
+## 2g. Final development numbers in paper + thesis (10 Dec, morning)
+
+- **M5, all four families: 5 seeds × 2 origins** on the 2×2 + aligned cells. Mamba is complete (60 runs).
+  - Dispersion: SD ratio s7 vs s5 is 6.9 / 22.6 / 17.8 / 7.4 (Mamba / MLP / LSTM / S4D), p = 0.004 each; O1–O2 r = 0.97–0.99.
+  - Covariates hurt 14/20 seeds (p = 0.12).
+  - Aligned effect −0.015 to −0.025, SD ≤ 0.019. Mamba aligned O1–O2 r = 0.02.
+- **Remedies (new claim):** a random per-series offset at stride 7 = stride 5 (MLP 0.767 / 0.575; LSTM 0.753 / 0.569); uniform windows the same. S4D remedies are finishing on the pod (lanes `rem_s1`, `rem_s7`, `fast`); the table has `\todo{S4D}`.
+- **Electricity, four families:** on-phase ≤ coprime everywhere; off-phase grows with g. The covariate sign is set by family (MLP +, LSTM −) or by seed (S4D, Mamba: SD ratio 8.1).
+- **Lesson:** the pod runner reuses only same-SHA summaries, so Mac uploads at a newer SHA were re-run. Device-equivalence is confirmed on 30 duplicate runs (≤ 2.2e-4).
+
 ## 3. Risks
 
 - **Partial aliasing on real data:** now shown on electricity (MLP, LSTM). F4 ("covariates make partial aliasing worse") holds for the MLP and the synthetic MLP only. The robust claim is that the off-phase covariate effect is unidentified (sign varies by seed on M5, by family on electricity).
