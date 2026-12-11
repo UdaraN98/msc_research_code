@@ -133,7 +133,7 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` to do
   - [x] results sections (development origins);
   - [x] introduction narrative, related work (§2), library-defaults table, anchoring and prevalence (§6), mechanism paragraph updated with seed 7 (10 Dec);
   - [x] no O3 section (held-back window dropped).
-- [x] References: Saleem et al. and S-Mamba authors completed. Entries with an `xverify` field in `refs.bib` (Brigato, TFB, Bi-Mamba+, Mamba4Cast, Time-MoE, TgDLF2.0) still need their author lists checked.
+- [x] References: all entries verified (11 Dec); methods/tools cited (AdamW, cosine schedule, PyTorch, Wilcoxon, circular bootstrap, permutation test, GEFCom2012, datasets). The paper has its own `paper/refs.bib`, generated from `thesis/refs.bib` by `scripts/paper_bib.py` (test: `tests/test_paper_bib.py`).
 - [ ] First Overleaf compile of the thesis and the paper (no local TeX on the Mac). The thesis now defines `\todo`.
 
 ### Housekeeping

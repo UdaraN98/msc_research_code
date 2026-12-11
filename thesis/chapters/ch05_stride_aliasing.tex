@@ -164,14 +164,14 @@ for the three faster families with seeds 42, 1 and 7:
         uniformly random window positions.
 \end{itemize}
 
-\paragraph{NN5.} The NN5 competition data: daily cash withdrawals at 111
+\paragraph{NN5.} The NN5 competition data~\citep{bentaieb2012review}: daily cash withdrawals at 111
 ATMs, $P = 7$, horizon 28 days. Strides 7, 14, 5 and 8 are crossed with
 covariates on and off, for the MLP, LSTM and S4D families, at two evaluation
 origins; strides 5, 7 and 8 have ten seeds, the others three. Forecasts are
 issued from each day of a test week, so all seven weekday phases are evaluated.
 
 \paragraph{Electricity.} Hourly load of 100 Portuguese clients from the UCI
-repository, $P = 24$, horizon 24 hours. Strides 24, 12 and 8 ($g = 24$, 12 and
+repository~\citep{trindade2015electricity}, $P = 24$, horizon 24 hours. Strides 24, 12 and 8 ($g = 24$, 12 and
 8, so 1, 2 and 3 trained end hours) are compared with the coprime strides 23
 and 25, with and without hour-of-day and day-of-week covariates, at two origins
 and three seeds. Forecasts are issued from every hour of a test day. This is
@@ -378,7 +378,7 @@ $r$, O1 vs O2 at stride 7 & 0.99 & 0.97 & 0.98 & 0.99 \\
 \end{tabular}
 \caption{M5 covariate effect ($\Delta$ WRMSSE), mean over seeds with the
 across-seed SD in brackets; five seeds (stride 8: three), origins averaged.
-The aligned row is the training-time control. $p$ is an exact permutation test
+The aligned row is the training-time control. $p$ is an exact permutation test~\citep{good2005permutation}
 of the SD ratio, the minimum attainable with five seeds per arm.}
 \label{tab:stride-dispersion}
 \end{table}

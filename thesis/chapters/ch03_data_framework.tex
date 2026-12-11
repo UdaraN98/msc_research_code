@@ -85,7 +85,7 @@ the forecast period is not leakage.
 
 For the stride study of Chapter~5 only, a second, non-hierarchical dataset with
 a different seasonal period is used. It is the UCI ElectricityLoadDiagrams
-data: 15-minute load of 370 Portuguese clients from 2011 to 2014, summed to
+data~\citep{trindade2015electricity}: 15-minute load of 370 Portuguese clients from 2011 to 2014, summed to
 hourly totals (period $P = 24$).
 
 Clients are kept if they are active from 1 January 2012 to 31 December 2014,
@@ -208,7 +208,7 @@ per-series RMSSEs. Once the scales and weights are computed from the training
 data, the score of any forecast can be recomputed exactly from its matrix of
 scaled squared errors. Two forecasts are compared through
 $\Delta = \text{WRMSSE}_1 - \text{WRMSSE}_2$. Its sampling distribution is
-obtained with a circular block bootstrap~\citep{kunsch1989jackknife} over the
+obtained with a circular block bootstrap~\citep{kunsch1989jackknife,politis1992circular} over the
 28 test days. Blocks of seven days preserve the weekly dependence, and 2{,}000
 resamples are drawn. The point estimate is therefore always the reported metric
 difference, and the 95\% percentile interval and two-sided $p$-value refer to
@@ -217,7 +217,7 @@ term of Chapter~5, are resampled the same way on shared blocks.
 
 \paragraph{Across origins and seeds.} Deltas from each (origin, seed) pair are
 pooled with an exact sign test and, when at least six pairs are available, a
-Wilcoxon signed-rank test. When several methods are compared against one
+Wilcoxon signed-rank test~\citep{wilcoxon1945individual}. When several methods are compared against one
 reference, $p$-values are adjusted with Holm's procedure~\citep{holm1979simple}.
 
 \paragraph{Why not Diebold--Mariano.} Earlier versions of this work used a
@@ -266,13 +266,13 @@ All four use the same training setup:
 \begin{itemize}[noitemsep]
   \item training windows slide over each series at a configurable stride;
   \item windows whose 28-day target is entirely zero are discarded;
-  \item AdamW with learning rate $10^{-3}$ and weight decay $10^{-4}$, under a cosine schedule;
+  \item AdamW~\citep{loshchilov2019decoupled} with learning rate $10^{-3}$ and weight decay $10^{-4}$, under a cosine schedule~\citep{loshchilov2017sgdr};
   \item batch size 256 and gradient-norm clipping at 1.
 \end{itemize}
 
 The Mamba configuration has 4 layers, model width 64, state size 16, expansion 2
 and a convolution width of 4. Mamba's selective scan is implemented in pure
-PyTorch, because the optimised CUDA kernels are unavailable on Apple silicon.
+PyTorch~\citep{paszke2019pytorch}, because the optimised CUDA kernels are unavailable on Apple silicon.
 
 \paragraph{Baselines.} LightGBM (one global model, Tweedie loss, the 48 features
 above), a clustered LSTM (one network per department), N-BEATS and

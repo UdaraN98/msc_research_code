@@ -107,7 +107,7 @@ to protect a model, the known-future calendar covariates.
 
 We came to the problem from the other end. A Mamba state space
 model~\citep{gu2023mamba}, trained on one Walmart store of the M5
-data~\citep{makridakis2022m5}, was far less accurate than a LightGBM baseline
+data~\citep{makridakis2022m5}, was far less accurate than a LightGBM~\citep{ke2017lightgbm} baseline
 (WRMSSE 1.28 against 0.50), although its item-level accuracy was close. Its
 store-total forecast had the weekly pattern upside down: it put the busiest
 days on Monday and Tuesday, when the store's actual peak is on Saturday and
@@ -166,7 +166,7 @@ Section~\ref{sec:recommendations} gives recommendations and limitations.
 Saleem et al.~\citep{saleem2026phase}. Their \emph{origin stride} $q$ is our
 stride $s$, their \emph{forecast-origin} or \emph{issue phase} is the phase of
 our origin $e$, and their \emph{phase support} is our $\Phi$; we use their
-result that $|\Phi| = P/\gcd(q, P)$ without change. On GEFCom2012 load and
+result that $|\Phi| = P/\gcd(q, P)$ without change. On GEFCom2012 load~\citep{hong2014global} and
 three other datasets they show that NLinear, ridge, LightGBM and MLP models
 trained at $q = 24$ are less accurate under evaluation from every hour than at
 $q = 25$, that the gap survives matching the number of training origins, and
@@ -427,8 +427,7 @@ $\delta \not\equiv 0 \pmod g$. Then every slot $h$ is paired at inference with a
 phase from a \emph{different} component than in training. Its prediction
 contains $c_{j'} - c_j$ for components $j \neq j'$, a quantity that the training
 loss never constrains. Its sign and size are set by the optimisation path, not
-by data: the per-slot output biases start from a random initialisation, the
-adaptive (AdamW) preconditioner does not preserve the unconstrained directions,
+by data: the per-slot output biases start from a random initialisation, the adaptive (AdamW~\citep{loshchilov2019decoupled}) preconditioner does not preserve the unconstrained directions,
 and the shared head co-adapts with the backbone. Weight decay ($10^{-4}$ at a
 learning rate of $10^{-3}$) pulls them towards zero only negligibly over ten
 epochs.
@@ -518,7 +517,7 @@ horizon 28. The design factors are:
   \item remedy cells: random per-series window offsets, uniformly random
         windows, and stride~1;
   \item model families: Mamba~\citep{gu2023mamba}, S4D~\citep{gu2022s4d}, an
-        LSTM and an MLP, all sharing one
+        LSTM~\citep{hochreiter1997long} and an MLP, all sharing one
         direct multi-step framework with per-slot output biases and a
         zero-initialised covariate head shared across slots~\eqref{eq:covhead}.
 \end{itemize}
@@ -543,7 +542,8 @@ $\{7, 5, 8, 14\}$ and the aligned grid at stride 7, with and without
 covariates, horizon 28, issued from every day of a test week. Two evaluation
 origins; ten seeds for strides 5, 7 and 8, three for the others.
 
-\paragraph{Hardware.} Runs were made on Apple MPS and on an NVIDIA A40 (CUDA).
+\paragraph{Hardware.} All models are implemented in PyTorch~\citep{paszke2019pytorch}.
+Runs were made on Apple MPS and on an NVIDIA A40 (CUDA).
 Twenty-eight runs repeated on both devices differ by at most $2 \times 10^{-4}$
 in the reported metric (most are identical), so results from the two devices are
 pooled; a seed that exists on both is counted once.
@@ -555,8 +555,8 @@ pooled; a seed that exists on both is counted once.
   \item \textbf{Phase.} The phase fingerprint: the best circular shift of the
         aggregate forecast against actuals.
   \item \textbf{Significance.} Differences in WRMSSE are tested with a circular
-        7-day block bootstrap of the exact metric difference. Effects are pooled
-        across origins and seeds with sign and Wilcoxon tests. For the flat
+        7-day block bootstrap~\citep{kunsch1989jackknife,politis1992circular} of the exact metric difference. Effects are pooled
+        across origins and seeds with sign and Wilcoxon~\citep{wilcoxon1945individual} tests. For the flat
         datasets, a paired bootstrap over clients is used.
 \end{itemize}
 
@@ -644,7 +644,7 @@ seeds, so the independent unit is the seed: each seed's effect is averaged over
 the origins it has. Table~\ref{tab:m5-dispersion} gives the across-seed
 standard deviation of the covariate effect for the four families. At stride~7
 it is 0.16--0.24 WRMSSE; at stride~5 it is 0.007--0.029, and at strides 8 and 1
-it is similar. The ratio is 7--23, with exact permutation $p = 0.004$ in every
+it is similar. The ratio is 7--23, with exact permutation~\citep{good2005permutation} $p = 0.004$ in every
 family, the minimum attainable with five seeds per arm. A seed's effect at O1
 predicts its effect at O2 ($r = 0.97$--$0.99$ over five seeds in every family)
 even though the origins train on different data. Stride~7 without covariates
@@ -1091,5 +1091,5 @@ can appear to help or hurt depending on the seed or the architecture. A coprime 
 problem at no cost, and evaluating from every phase reveals it.
 
 \bibliographystyle{plainnat}
-\bibliography{../thesis/refs}
+\bibliography{refs}
 \end{document}
