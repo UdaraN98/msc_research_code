@@ -175,14 +175,15 @@ $p$-value is $0.001$, which Holm's adjustment raises to $0.011$.
 
 \begin{table}[H]
 \centering
-\small
+\footnotesize
+\setlength{\tabcolsep}{4pt}
 \begin{tabular}{llrrcrl}
 \toprule
 Arm & Method & WRMSSE & $\Delta$ vs BU & 95\% CI of $\Delta$ & $p_{\text{Holm}}$ & Verdict \\
 \midrule
 post-hoc  & \code{wls\_var}                  & 0.4876 & $-0.004$ & $[-0.018,\ 0.011]$ & 0.573 & tie \\
 post-hoc  & \textbf{bottom-up (BU)}          & \textbf{0.4914} & --- & --- & --- & reference \\
-post-hoc  & \code{mint\_shrink}              & 0.5398 & $+0.048$ & $[0.007,\ 0.081]$  & 0.054 & n.s.\ (2/3 seeds worse) \\
+post-hoc  & \code{mint\_shrink}              & 0.5398 & $+0.048$ & $[0.007,\ 0.081]$  & 0.054 & n.s. \\
 post-hoc  & \code{wls\_struct}               & 0.6318 & $+0.140$ & $[0.077,\ 0.190]$  & 0.011 & worse \\
 post-hoc  & \code{ols}                       & 0.7412 & $+0.250$ & $[0.184,\ 0.305]$  & 0.011 & worse \\
 trainable & \code{wrmsse} / \code{levelwise\_wls} & 0.8650 & $+0.374$ & $[0.063,\ 0.682]$ & 0.011 & worse \\
@@ -196,7 +197,8 @@ trainable & \code{erm}                       & 1.8040 & $+1.313$ & $[1.089,\ 1.5
 \caption{Reconciliation on CA\_1: seed-mean WRMSSE over seeds $\{42, 1, 7\}$ on
 window O3. $\Delta$ and its interval come from the joint circular block
 bootstrap of the seed-averaged difference. ``Worse'' methods are also
-significantly worse on each of the three seeds individually.
+significantly worse on each of the three seeds individually; n.s.: not
+significant after Holm's adjustment (significantly worse on two of three seeds).
 Source: \code{artifacts/G15\_study/r2\_significance.md}.}
 \label{tab:recon-results}
 \end{table}
@@ -286,7 +288,7 @@ were really doing:
 
 \begin{table}[H]
 \centering
-\small
+\footnotesize
 \begin{tabular}{lrrr}
 \toprule
 Variant & Correlation at shift 0 & Best shift & Correlation at best shift \\

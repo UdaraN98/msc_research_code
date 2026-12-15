@@ -34,7 +34,7 @@ Saleem et al. published a closely related paper on 3 December. They showed that 
 
 **Main limitations**
 
-The M5 results cover one store. There is also no untouched final test window: I added some of the experiments after seeing results on the same two windows used for evaluation.
+The M5 results cover one store. There is also no untouched final test window: I added some of the experiments after seeing results on the same two windows used for evaluation. In the drafts themselves, I still have to check some of the references against the published versions.
 
 **Where I need your input**
 

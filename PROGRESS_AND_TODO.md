@@ -133,7 +133,7 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` to do
   - [x] results sections (development origins);
   - [x] introduction narrative, related work (§2), library-defaults table, anchoring and prevalence (§6), mechanism paragraph updated with seed 7 (10 Dec);
   - [x] no O3 section (held-back window dropped).
-- [x] References: all entries verified (11 Dec); methods/tools cited (AdamW, cosine schedule, PyTorch, Wilcoxon, circular bootstrap, permutation test, GEFCom2012, datasets). The paper has its own `paper/refs.bib`, generated from `thesis/refs.bib` by `scripts/paper_bib.py` (test: `tests/test_paper_bib.py`).
+- [ ] References: check the remaining entries against the published record before submission. Only those listed in the comment in `thesis/refs.bib` were looked up (10-11 Dec); an earlier note here that all were verified was wrong. Done: methods/tools cited (AdamW, cosine schedule, PyTorch, Wilcoxon, circular bootstrap, permutation test, GEFCom2012, datasets). The paper has its own `paper/refs.bib`, generated from `thesis/refs.bib` by `scripts/paper_bib.py` (test: `tests/test_paper_bib.py`).
 - [ ] First Overleaf compile of the thesis and the paper (no local TeX on the Mac). The thesis now defines `\todo`.
 
 ### Housekeeping

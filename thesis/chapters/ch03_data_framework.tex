@@ -28,7 +28,7 @@ sales of 3{,}049 products in ten Walmart stores across three US states, from
 events and the days on which SNAP food-assistance benefits were paid.
 
 This thesis uses a single store, \textbf{CA\_1}. The restriction is a deliberate
-consequence of the compute available. Every model was trained on one Apple-silicon
+consequence of the compute available. The study was designed around one Apple-silicon
 laptop, where one Mamba training run takes 1.5 to 3.5 hours (Section~\ref{sec:harness}), and the
 designs in later chapters need dozens of runs. A single store still gives 3{,}049
 bottom-level item series and populates all twelve M5 hierarchy levels. Because
@@ -118,7 +118,7 @@ among the limitations (Chapter~\ref{ch:discussion}).
 
 \begin{table}[H]
 \centering
-\small
+\footnotesize
 \begin{tabular}{llll}
 \toprule
 Origin & Training data ends & Validation window & Test window \\
@@ -164,7 +164,8 @@ generalisation, and are not cited as such.
 
 \subsection{Seeds and training budget}
 
-Neural models are run with seeds 42, 1 and 7. Every sequence model in the
+Neural models are run with at least the three seeds 42, 1 and 7. The main cells
+of the stride study use five seeds on M5 and ten on NN5 (Chapter~5). Every sequence model in the
 stride study trains for a fixed 10 epochs. Early stopping was tried and
 rejected. With a patience of two epochs it fired only where the validation
 curve was noisy, which in practice meant the cells with a coprime stride. It
@@ -279,8 +280,11 @@ above), a clustered LSTM (one network per department), N-BEATS and
 exponential smoothing with MinTrace reconciliation. Their configuration and an
 audit that corrected two of them are given in Chapter~4.
 
-\paragraph{Hardware and cost.} All experiments run on one Apple-silicon laptop
-using the Metal (MPS) backend. On the full CA\_1 store, one 10-epoch Mamba run
+\paragraph{Hardware and cost.} Experiments on the original test window
+(Chapters~4 and~6) ran on one Apple-silicon laptop using the Metal (MPS) backend. The stride study of
+Chapter~5 ran partly on that laptop and partly on a rented NVIDIA A40; the
+agreement between the two is reported in Section~\ref{sec:stride-design}. On the
+laptop, with the full CA\_1 store, one 10-epoch Mamba run
 takes about 1.5 hours at stride~7 and 2 hours at stride~5. The MLP, LSTM and
 S4D models take minutes to tens of minutes.
 

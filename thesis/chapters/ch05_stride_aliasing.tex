@@ -226,7 +226,8 @@ origins. Source: \code{SYNTHETIC\_RESULTS.md}.}
 \label{sec:stride-m5}
 
 \begin{table}[H]
-\centering\small
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
 \begin{tabular}{lccc}
 \toprule
 Cell & O1 & O2 & Shift \\
@@ -623,8 +624,12 @@ introduce bias in the forecasts''. The risk comes through options and tuning:
 \end{itemize}
 
 \begin{table}[H]
-\centering\small
-\begin{tabular}{p{4.0cm}p{4.2cm}p{3.2cm}p{2.2cm}}
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{>{\raggedright\arraybackslash}p{3.9cm}
+  >{\raggedright\arraybackslash}p{4.9cm}
+  >{\raggedright\arraybackslash}p{3.2cm}
+  >{\raggedright\arraybackslash}p{2.4cm}}
 \toprule
 Library (version) & Training windows & Default & Grid anchored at \\
 \midrule
