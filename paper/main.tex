@@ -13,6 +13,7 @@
 \usepackage{microtype}
 \usepackage{amsmath,amssymb,amsthm}
 \usepackage{booktabs}
+\usepackage{graphicx}
 \usepackage{enumitem}
 \usepackage[numbers,sort&compress]{natbib}
 \usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black]{hyperref}
@@ -117,6 +118,18 @@ every seven days, so every training context ended on the same weekday; the
 inference context ended two days later in the week. Correcting the phase at
 inference, without retraining, cut WRMSSE from 1.26 to 0.51. Adding calendar
 covariates, the obvious fix, made the stride-7 model worse, not better.
+Figure~\ref{fig:rotation} shows the same failure on an earlier test window.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/rotation.pdf}
+\caption{The failure on M5 (store CA\_1, test window O1, Mamba without
+covariates, seed 42). Both models are trained at stride~7. (a) Training contexts
+end on Fridays and the forecast is issued from a Sunday: the weekly pattern is
+right but arrives two days late. (b) The same design with the training windows
+moved so that they also end on Sundays.}
+\label{fig:rotation}
+\end{figure}
 
 This paper explains that failure and its consequences. Under full aliasing the
 training data cannot distinguish a forecaster that reads the seasonal phase
@@ -287,12 +300,22 @@ $g = P$, \emph{partially aliased} if $1 < g < P$, and \emph{unaliased} if $g = 1
 
 For an inference origin $e^\ast$, the \emph{offset} is
 $\delta(e^\ast) = (e^\ast - e_0) \bmod g$. It is zero exactly when the
-inference phase lies in $\Phi$. If the windows are instead anchored at the end
+inference phase lies in $\Phi$ (Figure~\ref{fig:sampling}). If the windows are instead anchored at the end
 of a series of length $T$ with target length $H$, as in Darts, the training
 origins are $T - H - ks$. The same holds with $e_0$ replaced by $T - H$, so
 $\delta(e^\ast) = (e^\ast - T + H) \bmod g$. In particular, a forecast issued
 immediately at $e^\ast = T$ has offset $H \bmod g$, which is zero whenever the
 target length is a multiple of the period.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/sampling.pdf}
+\caption{Which weekdays end a training window (schematic, with the weekdays
+of M5 window O1). At stride~7 every context ends on a Friday, so a forecast
+issued from a Sunday has offset $\delta = 2$. A coprime stride, or a random
+offset for each series, lets the training set reach all seven weekdays.}
+\label{fig:sampling}
+\end{figure}
 
 \subsection{The positional shortcut}
 
@@ -567,16 +590,28 @@ pooled; a seed that exists on both is counted once.
 \subsection{Synthetic data: dose--response and exact rotation}
 
 Error rises steadily with the aliasing factor $g$ under a fixed training budget.
-At $P = 24$, with no covariates, relative RMSSE goes from 0.076 at $g = 1$ to
+At $P = 24$, with no covariates, relative RMSE goes from 0.076 at $g = 1$ to
 0.357 at $g = 24$, through 0.093, 0.116, 0.137, 0.171, 0.210 and 0.262 for
-$g = 2, 3, 4, 6, 8, 12$.
+$g = 2, 3, 4, 6, 8, 12$. The whole increase comes from phases not seen in
+training: from trained phases the error stays between 0.040 and 0.053 at every
+$g > 1$ (Figure~\ref{fig:synthetic}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/synthetic.pdf}
+\caption{Synthetic study, $P = 24$: relative RMSE against the aliasing
+factor $g$, split by whether the forecast is issued from a phase seen in
+training. Means over three seeds and all issue phases. At $g = 1$ every phase is
+trained.}
+\label{fig:synthetic}
+\end{figure}
 
 Under full aliasing the forecast is a rotation of the truth: its fingerprint
 shift equals the predicted offset in 100\% of runs, at every period tested.
 Under partial aliasing the rotation is inexact (about 40\% of runs), as
 Proposition~\ref{prop:shortcut} anticipates.
 
-Covariates do not rescue aliasing. At $g = P$ they raise relative RMSSE by 9\%,
+Covariates do not rescue aliasing. At $g = P$ they raise relative RMSE by 9\%,
 from 0.357 to 0.390. Under partial aliasing they raise it from 0.165 to 0.284.
 Only at $g = 1$ do they help, from 0.076 to 0.052.
 
@@ -641,8 +676,8 @@ we claim that their effect there is not determined by the data.
 
 \paragraph{Dispersion, with the seed as the unit.} O1 and O2 reuse the same
 seeds, so the independent unit is the seed: each seed's effect is averaged over
-the origins it has. Table~\ref{tab:m5-dispersion} gives the across-seed
-standard deviation of the covariate effect for the four families. At stride~7
+the origins it has. Figure~\ref{fig:seeds} shows these seed-level effects, and
+Table~\ref{tab:m5-dispersion} gives their across-seed standard deviation of the covariate effect for the four families. At stride~7
 it is 0.16--0.24 WRMSSE; at stride~5 it is 0.007--0.029, and at strides 8 and 1
 it is similar. The ratio is 7--23, with exact permutation~\citep{good2005permutation} $p = 0.004$ in every
 family, the minimum attainable with five seeds per arm. A seed's effect at O1
@@ -651,6 +686,17 @@ even though the origins train on different data. Stride~7 without covariates
 is very stable (Mamba WRMSSE 1.348--1.405, shift $-2$ in every run of every
 family), so the instability comes with the covariates, not from optimisation
 noise in general.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/covariate_seeds.pdf}
+\caption{M5: effect of adding calendar covariates, one point per random seed
+(five seeds, averaged over the two origins, sorted within each group).
+``On-phase'' is stride~7 with the aligned grid. At stride~7 the size and the
+sign of the effect depend on the seed; in the other two groups they vary
+little.}
+\label{fig:seeds}
+\end{figure}
 
 \begin{table}[h]
 \centering\small
@@ -837,8 +883,18 @@ covariates.}
 \label{tab:m5-families}
 \end{table}
 
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/families.pdf}
+\caption{M5 mean WRMSSE by training scheme and model family. Orange circles:
+issued from an untrained weekday. Green squares: the same stride, issued from
+the trained weekday. Blue diamonds: training windows that cover all weekdays.
+Values and run counts are in Table~\ref{tab:m5-families}.}
+\label{fig:families}
+\end{figure}
+
 The MLP, the LSTM and S4D reproduce every Mamba result
-(Table~\ref{tab:m5-families}):
+(Table~\ref{tab:m5-families}, Figure~\ref{fig:families}):
 \begin{itemize}[noitemsep]
   \item \textbf{Off-phase failure.} Stride~7 scores 1.2--1.6 in every family,
         with fingerprint shift $-2$ in every run without covariates. Anchoring
@@ -879,8 +935,20 @@ aliasing with this weakness; the aligned control does not.
 With $P = 24$, strides 8 and 12 leave 3 and 2 of the 24 hours as training end
 phases, and stride 24 leaves one; strides 23 and 25 cover all hours.
 Table~\ref{tab:elec} splits each model's forecasts by whether the issue hour is
-a trained phase. To compare like with like, the coprime models are scored on
-the same issue hours. Mamba was run at stride 24 and 25 only.
+a trained phase, and Figure~\ref{fig:elec} shows the error hour by hour. To
+compare like with like, the coprime models are scored on the same issue hours.
+Mamba was run at stride 24 and 25 only.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/electricity.pdf}
+\caption{Electricity: mean RMSSE by the hour at which the forecast is issued,
+without covariates (two origins, three seeds). Error returns to the level of
+the coprime strides, or below it, at the hours where training contexts ended, and
+rises between them. Mamba, run at strides 24 and 25 only, is in
+Table~\ref{tab:elec}.}
+\label{fig:elec}
+\end{figure}
 
 \begin{table}[h]
 \centering\small

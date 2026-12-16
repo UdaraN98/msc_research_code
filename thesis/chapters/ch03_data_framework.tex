@@ -107,7 +107,8 @@ on that same window. Any design decision informed by that discovery has in
 effect been selected on the test set.
 
 To separate the finding from its evaluation, the stride study uses two earlier,
-non-overlapping forecast origins, O1 and O2 (Table~\ref{tab:origins}). Neither
+non-overlapping forecast origins, O1 and O2 (Table~\ref{tab:origins},
+Figure~\ref{fig:origins}). Neither
 played any part in finding the defect, and every stride-study result is
 reported at both. The study does not use O3: the batch runner refuses to
 evaluate on it without an explicit override. There is no further held-out
@@ -136,6 +137,14 @@ predate the rolling-origin design, and the window on which the phase defect was
 found. The stride study of Chapter~5 uses O1 and O2 only.}
 \label{tab:origins}
 \end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{figures/origins.pdf}
+\caption{The three evaluation windows on M5. Training data are cut off on the
+left.}
+\label{fig:origins}
+\end{figure}
 
 At each origin, training uses only data strictly before the validation window.
 For every origin, anything after the test window is removed: for an early origin

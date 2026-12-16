@@ -203,7 +203,17 @@ Source: \code{artifacts/G15\_study/r2\_significance.md}.}
 \label{tab:recon-results}
 \end{table}
 
-Table~\ref{tab:recon-results} gives three findings.
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.86\textwidth]{figures/reconciliation.pdf}
+\caption{Change in WRMSSE against bottom-up, with the 95\% interval of
+Table~\ref{tab:recon-results}. Significance is Holm-adjusted, which is why
+\code{mint\_shrink} is not significant although its interval excludes zero.
+\code{wrmsse} stands for both itself and \code{levelwise\_wls}.}
+\label{fig:recon}
+\end{figure}
+
+Table~\ref{tab:recon-results} and Figure~\ref{fig:recon} give three findings.
 
 \paragraph{No method improves on bottom-up.} The best method, \code{wls\_var},
 is $0.004$ lower in WRMSSE, but its interval straddles zero, the sign of the

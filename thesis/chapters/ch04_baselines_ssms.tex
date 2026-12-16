@@ -238,8 +238,18 @@ correctly phased (best shift 0, aggregate correlation 0.96--0.97).}
 \label{tab:parity}
 \end{table}
 
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.82\textwidth]{figures/levels.pdf}
+\caption{RMSSE by distinct hierarchy level on window O3. The first Mamba model
+(seed 42) was close to LightGBM for items and far behind at every aggregate
+level; the corrected model (mean of three seeds) closes the gap.}
+\label{fig:levels}
+\end{figure}
+
 The correction cuts Mamba's WRMSSE by 62\%, from 1.282 to 0.491, and the
-improvement replicates on all three seeds. Against LightGBM the result is
+improvement replicates on all three seeds. Almost all of the gain is at the
+aggregate levels (Figure~\ref{fig:levels}). Against LightGBM the result is
 \textbf{parity, not superiority}:
 \begin{itemize}[noitemsep]
   \item the seed range, 0.487--0.494, sits just below LightGBM's 0.495;
