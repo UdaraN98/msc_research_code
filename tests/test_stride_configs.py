@@ -94,3 +94,17 @@ def test_stride1_cells_are_marked_fast_families_only():
         txt = (ROOT / 'configs' / f'stride_s1_{cov}.yaml').read_text()
         assert 'FAST FAMILIES ONLY (MLP/LSTM/S4D)' in txt
         assert '7x the windows of s7' in txt
+
+
+def test_weekday_only_cells_differ_from_cov_only_in_the_builder():
+    for st in (7, 5):
+        c = _load(f's{st}_wd')
+        assert c['future_covariates'].pop('builder') == 'weekday'
+        assert c == _load(f's{st}_cov')
+
+
+def test_runner_store_runs_have_their_own_root():
+    """Another store must never write into the CA_1 tree."""
+    src = (ROOT / 'scripts' / 'run_stride_study.sh').read_text()
+    assert 'ROOT="${ART}/stores/${STORE}/${MODEL}"' in src
+    assert 'EXTRA="--store ${STORE} ${EXTRA}"' in src

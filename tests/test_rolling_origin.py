@@ -19,7 +19,8 @@ def _frame(max_day=MAX_DAY, n_series=2):
 
 class TestDays:
     @pytest.mark.parametrize('origin,first,last', [
-        ('O1', 1858, 1885), ('O2', 1886, 1913), ('O3', 1914, 1941)])
+        ('O1', 1858, 1885), ('O2', 1886, 1913), ('O3', 1914, 1941),
+        ('O4', 1830, 1857), ('O5', 1802, 1829)])
     def test_documented_test_windows(self, origin, first, last):
         s = split_days(MAX_DAY, H, origin)
         assert (s.test_days[0], s.test_days[-1]) == (first, last)
@@ -41,7 +42,7 @@ class TestDays:
 
     def test_unknown_origin_is_loud(self):
         with pytest.raises(ValueError, match='unknown origin'):
-            split_days(MAX_DAY, H, 'O4')
+            split_days(MAX_DAY, H, 'O9')
 
 
 class TestNoFutureLeak:

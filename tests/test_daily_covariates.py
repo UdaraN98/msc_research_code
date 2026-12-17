@@ -158,3 +158,13 @@ class TestDeviceOverride:
         monkeypatch.setattr(torch.cuda, 'is_available', lambda: False)
         with pytest.raises(RuntimeError, match='not available'):
             D.setup_device()
+
+
+class TestWeekdayOnly:
+    def test_is_the_weekday_block_of_daily(self):
+        d = _days(n=400)
+        wd = get_builder('weekday')(d)
+        assert wd.dim == wd.M.shape[1] == 7
+        assert np.array_equal(wd.M, DailyCovariates(d).M[:, :7])
+        assert get_builder('weekday').source_cols == ()
+        assert type(wd.extend(_days('1999-01-04', 30))) is type(wd)

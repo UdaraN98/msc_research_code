@@ -34,6 +34,7 @@ import hashlib
 import json as _json
 from scipy import sparse
 
+from m5_baselines.data.hierarchy import store_processed_dir
 from m5_baselines.data.splits import DEFAULT_ORIGIN, ORIGINS, rolling_origin_split
 from m5_baselines.evaluation.metrics import compute_wrmsse
 from m5_baselines.models.all_level_forecast import build_all_level_history
@@ -125,6 +126,9 @@ def main():
     ap.add_argument('--epochs', type=int, default=0, help='0 = use config value')
     ap.add_argument('--origin', default=DEFAULT_ORIGIN, choices=sorted(ORIGINS),
                     help='rolling-origin test window (O3 = final, historical default)')
+    ap.add_argument('--store', default='',
+                    help='M5 store to run on instead of the config\'s (CA_1); needs '
+                         'scripts/prepare_store.py to have built its data')
     ap.add_argument('--include-aggregates', action='store_true',
                     help='train on the distinct aggregate nodes too, so post-hoc '
                          'reconciliation has in-distribution aggregate base forecasts')
@@ -138,6 +142,11 @@ def main():
     if args.epochs:
         config.setdefault('models', {}).setdefault(args.model, {})['epochs'] = args.epochs
 
+    if args.store:
+        # Recorded in the manifests through the config, like any other setting.
+        config['data']['stores'] = [args.store]
+        config['data']['processed_dir'] = store_processed_dir(args.store)
+
     set_seed(args.seed)
     art = Path(args.artifacts_dir); art.mkdir(parents=True, exist_ok=True)
     proc = Path(config['data']['processed_dir'])
@@ -146,6 +155,11 @@ def main():
     log.info('Loading features …')
     f = pd.read_parquet(proc / 'features.parquet')
     f['date'] = pd.to_datetime(f['date'])
+    stores = (sorted(f['store_id'].astype(str).unique()) if 'store_id' in f.columns
+              else sorted(config['data'].get('stores', [])))
+    if stores != sorted(config['data'].get('stores', [])):
+        raise ValueError(f'{proc}/features.parquet holds {stores}, '
+                         f"config says {config['data']['stores']}")
     if args.n_series:
         keep = sorted(f['id'].unique())[:args.n_series]
         f = f[f['id'].isin(keep)]
@@ -234,6 +248,9 @@ def main():
                'future_covariates': m.future_cov_enabled,
                'epochs': m.epochs, 'n_series': int(f['id'].nunique()),
                'origin': days.origin,
+               'store': ','.join(stores),
+               'covariate_builder': m.future_cov_builder if m.future_cov_enabled else None,
+               'device': str(m.device),
                'test_days': [days.test_days[0], days.test_days[-1]],
                'holdout_val': m.holdout_val,
                'sampling': m.sampling,

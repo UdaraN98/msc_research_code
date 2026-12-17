@@ -94,6 +94,7 @@ esac
 CELLS=${CELLS:-$DEFAULT_CELLS}
 MODEL=${MODEL:-mamba_global}
 RESUME=${RESUME:-0}
+STORE=${STORE:-}          # M5 only: another store, e.g. TX_1 (scripts/prepare_store.py)
 EXTRA=${EXTRA:-}          # smoke tests only, e.g. EXTRA="--n-series 100 --epochs 2"
 
 if [ -z "${STRIDE_FROZEN:-}" ]; then
@@ -110,6 +111,13 @@ if [ -z "${STRIDE_FROZEN:-}" ]; then
   # Electricity: its own subtree for every model (the M5 layout above is untouched).
   [ "$DATASET" = electricity ] && ROOT="${ART}/electricity/${MODEL}"
   [ "$DATASET" = nn5 ] && ROOT="${ART}/nn5/${MODEL}"
+  if [ -n "$STORE" ]; then
+    [ "$DATASET" = m5 ] || { echo "REFUSING: STORE is for DATASET=m5 only" >&2; exit 1; }
+    [ -f "data/processed/stores/${STORE}/features.parquet" ] || {
+      echo "REFUSING: no data for ${STORE}; run scripts/prepare_store.py ${STORE}" >&2; exit 1; }
+    ROOT="${ART}/stores/${STORE}/${MODEL}"
+    EXTRA="--store ${STORE} ${EXTRA}"
+  fi
   LOG=${LOG:-${ROOT}/stride_study.log}
   case "$LOG" in /*) ;; *) LOG="${MAIN}/${LOG}" ;; esac
   mkdir -p "$ROOT"
@@ -139,6 +147,8 @@ if [ -z "${STRIDE_FROZEN:-}" ]; then
       || { say "REFUSING: could not create worktree $WT"; exit 1; }
   fi
   ln -sf "${MAIN}/data/processed/features.parquet" "${WT}/data/processed/features.parquet"
+  # Other M5 stores (git-ignored as a whole).
+  [ -n "$STORE" ] && ln -sfn "${MAIN}/data/processed/stores" "${WT}/data/processed/stores"
   # Electricity raw data (git-ignored).  -n: replace an existing link to the
   # directory instead of creating a link inside it.  The hourly parquet cache
   # is rebuilt inside the worktree by its first run.

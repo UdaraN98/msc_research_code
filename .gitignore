@@ -64,6 +64,11 @@ data/raw/nn5
 # Findings are committed in artifacts/audit/BASELINE_AUDIT.md.
 artifacts/audit/*/
 
+# Other M5 stores, rebuilt by scripts/prepare_store.py (symlinked into frozen
+# worktrees, hence no trailing slash).
+data/processed/stores
+
 # RunPod / cloud runs (scripts/cloud/)
 artifacts/stride_cuda*/
+artifacts/review_runs*/
 logs/

@@ -9,6 +9,12 @@ development origins and the final window is opened once, at the freeze:
     O1  test d_1858-1885   development
     O2  test d_1886-1913   development   (= the M5 "validation" window)
     O3  test d_1914-1941   final, sealed until the freeze (historical default)
+    O4  test d_1830-1857   additional window (added 17 Dec, external review)
+    O5  test d_1802-1829   additional window (added 17 Dec, external review)
+
+O4 and O5 continue the 28-day steps backwards from O1.  No model in the project
+had been scored on them when they were added.  Every M5 origin starts on a
+Monday, so each has the same 2-day rotation offset at stride 7.
 
 Each origin has a 28-day val window immediately before its test window, and a
 train set of everything *strictly before* val.  Rows after the test window are
@@ -22,9 +28,10 @@ import pandas as pd
 
 # Number of horizons back from the last available day.  O3 = 0 is the
 # historical split, so the default reproduces every existing result.
-ORIGINS: dict[str, int] = {'O1': 2, 'O2': 1, 'O3': 0}
+ORIGINS: dict[str, int] = {'O1': 2, 'O2': 1, 'O3': 0, 'O4': 3, 'O5': 4}
 DEFAULT_ORIGIN = 'O3'
 DEV_ORIGINS = ('O1', 'O2')
+EXTRA_ORIGINS = ('O4', 'O5')
 
 
 @dataclass(frozen=True)
