@@ -122,7 +122,10 @@ of~\citep{geirhos2020shortcut}.
 A direct multi-step head can represent the positional forecaster with its
 per-slot biases alone. If the network learns it, a forecast from phase
 $r + \delta$ is the true profile rotated by $\delta$. That is what the M5 model
-did.
+did. The rotation is certain to raise the error when the horizon covers a full
+period ($H \ge P$) and the profile is not itself unchanged by a shift of
+$\delta$. A shorter horizon could fall on a flat stretch of the profile, where a
+rotation costs nothing. Every experiment here has $H \ge P$.
 
 \subsection{Why calendar covariates do not repair it}
 
@@ -132,8 +135,9 @@ bias. Ignoring everything else, slot $h$ of a window with origin $e$ outputs
 $b_h + v_{(e+h) \bmod P}$, a two-way additive model in (slot, phase).
 
 Training reveals only the (slot, phase) pairs that occur. Slot $h$ meets the
-phases $h + \Phi$, where $\Phi$ is the phase support. The pairs form a
-bipartite graph with $g$ connected components (Proposition~2 of the paper).
+phases $h + \Phi$, where $\Phi$ is the phase support. Provided the horizon has at
+least $g$ slots, the pairs form a bipartite graph with $g$ connected components
+(Proposition~2 of the paper, Figure~\ref{fig:stride-identifiability}).
 This is the classical connectedness condition for two-way
 classifications~\citep{weeks1964note,searle1987linear}; what is specific here is
 that the components are the residue classes modulo $g$, so the stride alone
@@ -152,11 +156,36 @@ nothing about them. Their values are set by the optimisation path (random
 initial output biases, the adaptive optimiser, co-adaptation with the backbone),
 not by data.
 
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{figures/identifiability.pdf}
+\caption{Which weekday each output slot meets (schematic, first seven slots,
+weekdays of M5 window O1). (a) At stride~7 each slot meets one weekday in
+training. A forecast issued two days off-phase needs links between separate
+components, which no training window constrains. (b) At stride~5 every link the
+forecast needs was seen in training.}
+\label{fig:stride-identifiability}
+\end{figure}
+
+\paragraph{The full covariate set.} On M5 only seven of the fifteen covariates are
+weekday dummies; the others describe SNAP days, events and the month. The
+covariate head is linear, so the argument still holds: the free constants cancel
+between the weekday weights and the slot biases whatever the other features are.
+It concerns the weekday part of the covariate effect, not the effects of events
+or SNAP days, which vary within a (slot, weekday) pair. This was checked on the
+real calendars (\code{scripts/identifiability\_check.py}). At stride~7 the design
+matrix with all fifteen features has exactly $g - 1 = 6$ more free directions
+than at stride~1, and at strides 5 and 8 it has none. On electricity the excess is
+23, 11 and 7 at strides 24, 12 and 8, and none at strides 23 and 25. These
+directions leave every on-phase forecast unchanged and alter off-phase ones. The
+covariates were switched on and off as a block, so the share of their measured
+effect due to the weekday dummies alone is not known.
+
 The theory therefore makes two predictions. Under aliasing, the effect of
 covariates \emph{may} vary from one training run to the next, including across
 random seeds; with a coprime stride it should be stable. And from an
 \emph{on-phase} origin the forecast does not involve the free constants, so the
-covariate effect must be stable even under aliasing. The first is permitted
+covariate effect should be stable even under aliasing. The first is permitted
 rather than forced; the second is the sharp test (Section~\ref{sec:stride-aligned}).
 Sections~\ref{sec:stride-m5} and~\ref{sec:stride-nn5} test this.
 
@@ -772,12 +801,17 @@ and dataset tested, and at both origins.
         the off-phase cost grows with $g$. It is a
         deployment risk: a model retrained weekly but used daily, or a
         backtest without retraining, is exposed.
-  \item \textbf{The sampling is the fix.} A stride coprime with the seasonal
+  \item \textbf{The sampling is the fix, and deployment decides which.} For forecasts
+        issued from any phase, a stride coprime with the seasonal
         period removes the failure, and so does keeping the aliased stride but
         giving each series its own random window offset: the training set needs
         phase diversity, not phase coverage within every series. Both removed
         the aliased rotation in every family tested, and matching the window count shows
-        that the gain is not a data-volume effect.
+        that the gain is not a data-volume effect. If forecasts are always issued
+        from one phase, a stride equal to the period works well, provided the
+        window grid is aligned with that phase: without covariates it was the
+        most accurate cell in every family. Saleem et
+        al.~\citep{saleem2026phase} recommend the same for a fixed issue time.
   \item \textbf{Covariates are a refinement, not a remedy.} Calendar covariates
         help substantially and reliably only once the stride is coprime. Under
         aliasing their effect is not identified by the data: on M5 it varied in

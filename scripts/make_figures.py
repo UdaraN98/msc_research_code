@@ -134,6 +134,38 @@ def fig_sampling(_):
     return fig
 
 
+def fig_identifiability(_):
+    """Schematic: slot-by-phase graph at strides 7 and 5 (weekdays as on M5, O1)."""
+    days = ['Sat', 'Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri']   # slot 0 is a Saturday in training
+    fig, axes = plt.subplots(1, 2, figsize=(WIDTH, 2.75))
+    for ax, stride, color, title in [
+            (axes[0], 7, ON, '(a) Stride 7: seven separate components'),
+            (axes[1], 5, COP, '(b) Stride 5: one connected component')]:
+        origins = {k * stride % 7 for k in range(7)}
+        for h in range(7):
+            for q in origins:
+                ax.plot([0, 1], [h, (h + q) % 7], color=color, zorder=1,
+                        lw=2.4 if stride == 7 else 0.8, alpha=1 if stride == 7 else 0.55)
+            ax.plot([0, 1], [h, (h + 2) % 7], color=OFF if stride == 7 else INK, lw=1.2,
+                    ls=(0, (4, 2)), zorder=2)
+            ax.text(-0.06, h, f'slot {h}', ha='right', va='center', fontsize=8)
+            ax.text(1.06, h, days[h], ha='left', va='center', fontsize=8)
+        for x in (0, 1):
+            ax.plot([x] * 7, range(7), ls='', marker='o', ms=6, color=INK, zorder=3)
+        ax.set_title(title, loc='center')
+        ax.set_xlim(-0.32, 1.28)
+        ax.set_ylim(6.5, -0.5)
+        ax.axis('off')
+    axes[0].legend(handles=[handle(ON, lw=2.4, label='Seen in training'),
+                            handle(OFF, ls=(0, (4, 2)), lw=1.2, label='Needed by the forecast')],
+                   loc='upper center', bbox_to_anchor=(0.5, 0.0), ncols=2, columnspacing=1.2)
+    axes[1].legend(handles=[handle(COP, lw=0.8, label='Seen in training'),
+                            handle(INK, ls=(0, (4, 2)), lw=1.2, label='Needed by the forecast')],
+                   loc='upper center', bbox_to_anchor=(0.5, 0.0), ncols=2, columnspacing=1.2)
+    fig.tight_layout(w_pad=1.5)
+    return fig
+
+
 def fig_rotation(runs):
     """Store total: stride 7 off-phase against the same stride on-phase."""
     sales = pd.read_csv(ROOT / 'data/raw/sales_train_evaluation.csv')
@@ -453,6 +485,7 @@ def fig_reconciliation(_):
 
 FIGURES = {                                            # name -> (function, documents)
     'sampling': (fig_sampling, 'paper thesis'),
+    'identifiability': (fig_identifiability, 'paper thesis'),
     'rotation': (fig_rotation, 'paper thesis'),
     'synthetic': (fig_synthetic, 'paper thesis'),
     'families': (fig_families, 'paper thesis'),

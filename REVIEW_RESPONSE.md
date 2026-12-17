@@ -154,3 +154,23 @@ result.
 
 ## Run-queue order
 **Adopted.** See `PROGRESS_AND_TODO.md` §2.
+
+# Response to the 17 December review
+
+The review read the 19-page draft from before the figures were added.
+
+| Point | Verdict | Action |
+|---|---|---|
+| 1. Novelty vs Saleem et al. | Accepted | Comparison table and an explicit "mechanism and identifiability, not discovery" statement in Related work. Title changed as suggested. |
+| 2a. Prop. 1 needs H >= P | Correct | Condition added to statement and proof. All experiments satisfy it. |
+| 2b. Prop. 2 needs H >= g | Correct | Condition added, and the component count for H < g. Tested for every P <= 24. |
+| 3. What are the 15 covariates? | Accepted | Listed. Prop. 2 extends to the full linear design; `scripts/identifiability_check.py` confirms an excess of exactly g - 1 on the real calendars. |
+| 4. More validation | Open | No new runs. Multi-store and a held-back window were ruled out earlier by the author. Weekday-only covariates are a new listed limitation. |
+| 5. Reproducibility | Partly done | Settings appendix, detection procedure, availability statement; internal paths removed. The public repository link is the author's decision. |
+| 6. Figures | Done | Two of the three suggested figures already existed; the slot-by-phase graph was added. |
+| Coprime is not always best | Correct | Recommendations now depend on deployment. Our aligned stride-7 cell is the best no-covariate cell in all four families. |
+
+Found while checking, not raised by the review:
+- The paper listed a stride-14 cell on M5. It was never run there (only on NN5). Removed.
+- The abstract said aliased strides are "defaults" of popular tools; the library table says none is. Reworded.
+- The conclusion said a coprime stride has "no cost"; without covariates the aligned model is better. Reworded.

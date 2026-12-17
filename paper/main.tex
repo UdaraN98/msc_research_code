@@ -12,6 +12,7 @@
 \usepackage{lmodern}
 \usepackage{microtype}
 \usepackage{amsmath,amssymb,amsthm}
+\usepackage{array}
 \usepackage{booktabs}
 \usepackage{graphicx}
 \usepackage{enumitem}
@@ -29,8 +30,8 @@
 \newcommand{\code}[1]{\texttt{#1}}
 \DeclareMathOperator{\lcm}{lcm}
 
-\title{Stride Aliasing in State Space Forecasters:\\ A Positional Shortcut,
-Unidentified Calendar Effects and an Off-Phase Failure}
+\title{Stride Aliasing in Direct Multi-Step Forecasting:\\ Positional Shortcuts,
+Unidentified Calendar Effects and Off-Phase Failure}
 \author{\todo{authors}}
 \date{}
 
@@ -75,8 +76,9 @@ random window offset removes the failure without changing the stride.
 The failure is therefore a deployment risk: a model that is on-phase at its
 training origin fails when it is used from another phase, for example when it
 is retrained weekly but forecasts daily, or backtested without retraining. We
-document aliased strides in published models, research code and the defaults
-of popular tooling, and give a forecast-level check that needs no retraining.
+document aliased strides in published models, in research code and in the tuning
+options and documentation of popular tools, and give a forecast-level check of
+a trained model.
 \end{abstract}
 
 % ═════════════════════════════════════════════════════════════════════════════
@@ -192,7 +194,36 @@ Proposition~\ref{prop:shortcut} explains both of their main empirical results,
 the all-phase penalty and the issue-matched gain, as consequences of one
 rotation; the covariate analysis, the deep sequence and state space models, the
 hierarchical retail data, the random-offset remedy and the forecast-level test
-have no counterpart in their paper.
+have no counterpart in their paper. Table~\ref{tab:saleem} sets the two side by
+side. We therefore present this paper as a study of mechanism and
+identifiability, not as the discovery of the effect. Their released results also
+contain incidental evidence on covariates: their ridge model, which receives
+calendar features of the forecast horizon, is 16\% worse than the
+calendar-free NLinear at $q = 24$ and 0.7\% better at $q = 25$. The two models
+differ in other ways too, so this is consistent with our account but does not
+test it.
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{>{\raggedright\arraybackslash}p{3.6cm}
+  >{\raggedright\arraybackslash}p{5.2cm}
+  >{\raggedright\arraybackslash}p{5.6cm}}
+\toprule
+ & Saleem et al.~\citep{saleem2026phase} & This paper \\
+\midrule
+Phase-support formula & Established & Used unchanged \\
+Penalty when evaluated from every phase & Established, with matched origin counts & Reproduced on other data and models \\
+Gain from training on the issue phase & Established & Reproduced, and explained by the same rotation \\
+Why the model fails & Extrapolation to unseen phases & Positional shortcut with a computable offset (Proposition~\ref{prop:shortcut}) \\
+Calendar covariates & Not varied & Varied; effects shown to be unidentified (Proposition~\ref{prop:covariates}) \\
+Models & NLinear, ridge, LightGBM, MLP & Mamba, S4D, LSTM, MLP \\
+Remedies & Coprime stride, phase-balanced origins & Also a random offset per series \\
+Diagnosis & Phase count from the stride & Also a test on the forecasts \\
+\bottomrule
+\end{tabular}
+\caption{What this paper takes from the closest prior work and what it adds.}
+\label{tab:saleem}
+\end{table}
 
 \paragraph{Window sampling in global models.} Global models are fitted across
 many series~\citep{montero2021principles}, on windows cut from each
@@ -349,7 +380,9 @@ Then:
         $f^{\mathrm{pos}}_h = \sigma\big((r' + h - \delta) \bmod P\big)$;
   \item its excess squared error at that origin is
         $\frac{1}{H}\sum_{h} \big(\sigma(r'+h-\delta) - \sigma(r'+h)\big)^2$,
-        which is positive unless $\sigma$ has period dividing $\delta$.
+        which is zero if and only if the rotated and true profiles agree at the
+        $H$ phases the forecast covers. If $H \ge P$, it is positive unless
+        $\sigma$ is itself invariant to a shift by $\delta$.
 \end{enumerate}
 \end{proposition}
 
@@ -363,8 +396,14 @@ forecasters output $\sigma((r+h) \bmod P)$ and attain that minimum.
 (ii) Substitute $r = r' - \delta$.
 
 (iii) The noise is orthogonal to both forecasts, so the excess loss is the
-squared difference of the conditional means.
+squared difference of the conditional means. It is a sum of squares over the
+phases $r', \dots, r' + H - 1$. When $H \ge P$ these are all $P$ phases, so the
+sum vanishes only if $\sigma(p - \delta) = \sigma(p)$ for every $p$.
 \end{proof}
+
+The condition $H \ge P$ matters: a horizon shorter than the period can fall on a
+flat stretch of the profile, where a rotation costs nothing. Every experiment
+in this paper has $H \ge P$.
 
 The proposition says that full aliasing makes the forecasting problem
 \emph{underspecified}~\citep{damour2022underspecification}, and the positional
@@ -408,7 +447,7 @@ actually occur.
 
 \begin{proposition}[Identifiability of covariate effects]
 \label{prop:covariates}
-On training windows, slot $h$ is paired with phase $p$ if and only if
+Let $H \ge g$. On training windows, slot $h$ is paired with phase $p$ if and only if
 $(p - h) \bmod P \in \Phi$. Consider the bipartite graph whose vertices are
 slots and phases, with an edge for each pair that occurs. The decomposition
 $b_h + v_p$ is identified from training data, up to a single global constant,
@@ -435,13 +474,61 @@ slots, each with the phase coset it meets. Within a component, each prediction
 $b_h + v_p$ uses a slot and a phase from that component, so the shift by $c_j$
 leaves it unchanged. Across components no prediction ties the constants together.
 When $g = 1$ there is a single component, and a connected two-way additive model
-is identified up to one constant.
+is identified up to one constant. The condition $H \ge g$ ensures that every
+residue class contains a slot, so that every phase is met.
 \end{proof}
+
+If $H < g$, only $H$ residue classes contain a slot. The phases of the other
+$g - H$ classes never occur in training and are isolated vertices, so the graph
+has $H + (g - H)P/g$ components and the covariate effects are less determined
+still. This case does not arise in our experiments, where $H \ge P \ge g$.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{figures/identifiability.pdf}
+\caption{The slot-by-phase graph of Proposition~\ref{prop:covariates} for a
+weekly season (schematic, first seven slots, weekdays of M5 window O1). (a) At
+stride~7 each slot meets one weekday in training. A forecast issued two days
+off-phase needs links between separate components, which no training window
+constrains. (b) At stride~5 every slot meets every weekday, so every link the
+forecast needs was seen in training.}
+\label{fig:identifiability}
+\end{figure}
 
 The proposition is an instance of the classical connectedness condition for
 two-way classifications~\citep{weeks1964note,searle1987linear}; what is
 specific to stride aliasing is that the design's components are the residue
-classes modulo $g$, so the stride alone fixes how many there are.
+classes modulo $g$, so the stride alone fixes how many there are
+(Figure~\ref{fig:identifiability}).
+
+\paragraph{From this design to the trained models.} Equation~\eqref{eq:covhead}
+keeps only the phase indicator. The models receive more. On M5 the calendar row
+of a target day has 15 features: seven weekday dummies, which are $\phi(t)$, and
+eight others, $\mathbf{z}_t$ (a SNAP flag, an any-event flag, four event types,
+and the sine and cosine of the month). The covariate head is linear, so it adds
+$v_{t \bmod P} + \boldsymbol{\gamma}^\top \mathbf{z}_t$.
+
+Part (ii) carries over unchanged. The shifts $c_j$ cancel between
+$\mathbf{v}$ and $\mathbf{b}$ whatever $\boldsymbol{\gamma}$ and $\mathbf{z}_t$
+are, so further features cannot identify what the phase indicator leaves free.
+Nor can the part of the direct head that depends on the context and on the slot,
+which~\eqref{eq:covhead} omits. The proposition therefore concerns the weekday
+part of the covariate effect, which is the part that carries the weekly season.
+It does not say that the effects of events or SNAP days are unidentified: those
+do not follow the weekly cycle and vary within a (slot, phase) pair.
+
+Part (i) needs the other features not to be collinear with the phase indicator,
+which we checked on the real calendars. At stride~7, the design matrix of the M5
+training windows, with all 15 features and the slot biases, has exactly six
+more free directions than at stride~1, which is $g - 1$; at strides 5 and 8 it
+has none. For electricity (24 hour dummies and seven weekday dummies) the excess
+is 23, 11 and 7 at strides 24, 12 and 8, and none at strides 23 and 25. These
+directions leave every on-phase forecast unchanged and alter off-phase ones.
+
+One qualification concerns $g = 1$. A network whose backbone reads the phase from
+its context can also express the season there, so the split between backbone and
+covariate weights is not unique. The forecasts are still determined, because
+every (slot, phase) pair occurs in training.
 
 \begin{corollary}[Covariates act through untrained comparisons]
 \label{cor:covariates}
@@ -471,7 +558,7 @@ that keeps the free directions near a common value gives a stable, uninformative
 effect. The corollary's sharp prediction concerns the origin instead. At an
 \emph{on-phase} origin ($\delta \equiv 0$) every slot meets a phase from its own
 training component, so the forecast does not involve the free constants and the
-covariate effect must be seed-stable even at $g = P$.
+covariate effect should be stable across seeds even at $g = P$.
 Section~\ref{sec:results} tests both: seed dependence is large for all four
 families on M5 and small on NN5; on-phase controls remove it wherever it
 appears.
@@ -485,8 +572,7 @@ proposition explains why the sign is not pinned down by data; it does not
 predict a sign, and the majority-harmful pattern on M5 is not significant.
 
 Switching the covariate input off at inference, on the trained Mamba models,
-separates the two routes by which covariates act
-(\code{artifacts/mechanism/covariate\_mechanism.md}; seeds 42, 1 and 7, both
+separates the two routes by which covariates act (seeds 42, 1 and 7, both
 evaluation origins).
 
 \emph{At stride~5}, removing the calendar input costs $0.33$--$0.40$ WRMSSE in
@@ -529,12 +615,14 @@ one ending on each phase. Three seeds are used.
 \paragraph{M5 retail.} Store CA\_1 (3{,}049 items, 12-level hierarchy) with
 horizon 28. The design factors are:
 \begin{itemize}[noitemsep]
-  \item a $2 \times 2$ design: stride $\{7, 5\}$ $\times$ 15 known-future
-        calendar covariates $\{$off, on$\}$;
+  \item a $2 \times 2$ design: stride $\{7, 5\}$ $\times$ known-future
+        calendar covariates $\{$off, on$\}$, the 15 features being seven weekday
+        dummies, a SNAP flag, an any-event flag, four event-type flags
+        (sporting, cultural, national, religious) and the sine and cosine of the
+        month;
   \item stride~8 ($P+1$, for comparison with~\citep{saleem2026phase});
-  \item stride~14 ($g = 7$ with half the windows), plus cells at strides 5 and 7
-        matched in window count and gradient steps, to separate $g$ from data
-        volume;
+  \item cells at strides 5 and 7 matched in window count and gradient steps, to
+        separate $g$ from data volume;
   \item a phase-aligned control: stride~7 with the window grid anchored on the
         series end, so the test forecast starts on a trained phase;
   \item remedy cells: random per-series window offsets, uniformly random
@@ -555,14 +643,15 @@ finding it.
 
 \paragraph{Electricity.} Hourly load of 100 Portuguese clients from the UCI
 data~\citep{trindade2015electricity} ($P = 24$, horizon 24 hours), with strides $\{24, 12, 8\}$ ($g = 24, 12,
-8$) and the coprime controls $\{23, 25\}$, with and without hour-of-day and
-day-of-week covariates. Forecasts are issued from every hour of a test day, so
+8$) and the coprime controls $\{23, 25\}$, with and without covariates (24
+hour-of-day and seven day-of-week dummies). Forecasts are issued from every hour of a test day, so
 every phase is evaluated; the hours on which training contexts ended are
 recorded for each run. Two evaluation origins, seeds $\{42, 1, 7\}$.
 
 \paragraph{NN5.} Daily cash withdrawals at 111 ATMs~\citep{bentaieb2012review} ($P = 7$), with strides
-$\{7, 5, 8, 14\}$ and the aligned grid at stride 7, with and without
-covariates, horizon 28, issued from every day of a test week. Two evaluation
+$\{7, 5, 8, 14\}$ (stride~14 has $g = 7$ with half the windows) and the aligned
+grid at stride 7, with and without covariates (seven weekday dummies and the
+sine and cosine of the month), horizon 28, issued from every day of a test week. Two evaluation
 origins; ten seeds for strides 5, 7 and 8, three for the others.
 
 \paragraph{Hardware.} All models are implemented in PyTorch~\citep{paszke2019pytorch}.
@@ -819,7 +908,7 @@ three seeds), forecasts issued from every day of the test week.}
 \end{table}
 
 In all three families, aliased strides stay near 1.1 RMSSE with or without
-covariates. Coprime strides reach about 0.6 once covariates are added; here
+covariates (Table~\ref{tab:nn5}). Coprime strides reach about 0.6 once covariates are added; here
 covariates help by up to 31\%, against at most 3\% under aliasing.
 
 \paragraph{On-phase versus off-phase.} Each NN5 run forecasts from all seven
@@ -1007,8 +1096,7 @@ not by the data.
 
 The phase fingerprint locates a rotation but has no null distribution. We
 therefore test whether forecast error depends on the phase of the issue time,
-from forecasts issued at every phase (\code{phase\_stratified\_test} and
-\code{control\_calibrated\_test} in \code{m5\_baselines/phase\_lock.py}).
+from forecasts issued at every phase.
 
 \paragraph{A single model is not enough.} Per-issue losses are centred within
 each seasonal cycle, and residue labels are rotated cyclically within cycles,
@@ -1037,10 +1125,32 @@ is too strict on real data, because two coprime strides already differ
 detectably; a relevance margin is needed, and the black-box ratio bound
 separates most but not all cells (S4D without covariates overlaps).
 
-\paragraph{Practical recipe.} Issue forecasts from every phase; if the training
-stride and anchoring are known, report the bound on the untrained-minus-trained
-contrast; otherwise compare the model's phase dependence with a coprime-stride
-control of the same family.
+\paragraph{Procedure.} The inputs are the suspect model's forecasts issued at
+every phase over one or more seasonal cycles, the period $P$, and $m$ control
+models of the same family trained at coprime strides and forecasting from the
+same issue times.
+\begin{enumerate}[noitemsep]
+  \item For each model and issue time $i$, compute the loss $\ell_i$ and the
+        phase $p_i$. Subtract from $\ell_i$ its mean over its own seasonal cycle,
+        giving $x_i$.
+  \item If the training stride and anchoring are known, compute the trained set
+        $\Phi$ and take as effect size the mean of $x_i$ over $p_i \notin \Phi$
+        minus its mean over $p_i \in \Phi$.
+  \item Otherwise scan. For every divisor $g > 1$ of $P$ and every base
+        $b < g$, let $C = \{b, b + g, \dots\}$ and compute the mean of $x_i$
+        outside $C$ minus the mean inside, divided by
+        $\sqrt{1/n_{\mathrm{in}} + 1/n_{\mathrm{out}}}$. The maximising $C$
+        estimates $\Phi$. The effect size is the difference of the two means.
+  \item Express the effect size relative to the model's mean loss, and compare the
+        suspect with the mean of the controls. Obtain a $p$-value by exchanging
+        the suspect and control labels within strata (the same origin and
+        covariate setting). With one suspect and one stratum, $m \ge 19$ controls
+        are needed to reach $p = 0.05$.
+  \item Report the largest margin by which the suspect still exceeds the controls
+        at the chosen level, as a lower confidence bound.
+  \item If $\Phi$ is known and $g = P$, check the mechanism: the fingerprint
+        shift should equal $-\delta$ modulo $P$.
+\end{enumerate}
 
 \subsection{Where aliased strides arise}
 
@@ -1121,13 +1231,41 @@ data reported.
 
 \section{Recommendations and limitations}
 \label{sec:recommendations}
-\paragraph{Recommendations.}
+\paragraph{Recommendations.} The right stride depends on where forecasts will be
+issued (Table~\ref{tab:recommendations}). A coprime stride is not always best. On
+M5 without covariates, the stride-7 model issued from its trained weekday was
+the most accurate cell in every family, ahead even of stride~1, and Saleem et
+al.~\citep{saleem2026phase} also recommend a period-aligned stride when the issue
+time is fixed. The gain is conditional: it is lost as soon as a forecast or a
+backtest starts from another phase, and with covariates the aligned and coprime
+models tie.
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{>{\raggedright\arraybackslash}p{4.6cm}
+  >{\raggedright\arraybackslash}p{10cm}}
+\toprule
+Forecasts are issued & Training windows \\
+\midrule
+from any phase & Stride coprime with the period, or any stride with a random
+offset per series. \\
+always from one phase & A stride equal to the period is efficient and accurate,
+if the grid is aligned with the issue phase and every backtest uses that phase
+too. \\
+from a few known phases & Check that the training origins cover each of them. \\
+with several seasonal periods & Stride coprime with each period (for hourly data
+with a weekly cycle, with 168), or check coverage of the combined cycle. Our
+experiments do not test this case separately. \\
+\bottomrule
+\end{tabular}
+\caption{Choosing training windows by deployment.}
+\label{tab:recommendations}
+\end{table}
+
+Whatever the deployment:
 \begin{enumerate}[noitemsep]
-  \item Choose a stride coprime to every seasonal period (for hourly data, to
-        168 as well as 24), or give each series its own random window offset;
-        on M5 either matches a coprime stride at the same window count.
-  \item Do not rely on calendar covariates to repair aliasing; add them once
-        the stride is coprime, where they help.
+  \item Do not rely on calendar covariates to repair aliasing. Fix the phase
+        coverage first, then add them.
   \item Evaluate from origins covering every phase, not only the phase of the
         training origin. A model that looks correct immediately after training
         may be on-phase only by accident of anchoring.
@@ -1148,15 +1286,59 @@ which the defect was found, but some design choices, such as adding the
 aligned control and the remedy cells, were made after seeing results on them.
 The qualitative findings are the same at both origins, in every family and
 dataset; the magnitudes have not been confirmed on a further window. A
-transformer family was not run.
+transformer family was not run. The covariates were switched on and off as a
+block, so the share of their effect due to the weekday dummies alone was not
+measured.
 
 \section{Conclusion}
 Stride aliasing is not a model that is uniformly worse. It is a model that is
 right at the phase it was trained on and wrong everywhere else, with calendar
 effects the data never pinned down. That makes it easy to miss: an immediate
 forecast can look correct, a bottom-level test can see nothing, and covariates
-can appear to help or hurt depending on the seed or the architecture. A coprime stride removes the
-problem at no cost, and evaluating from every phase reveals it.
+can appear to help or hurt depending on the seed or the architecture. When
+forecasts may be issued from any phase, a coprime stride or a random offset per
+series removes the problem. When they are always issued from one phase, the
+training grid should be aligned with it. Evaluating from every phase reveals
+which case applies.
+
+\section*{Code and data availability}
+The three datasets are public: M5 (Kaggle), NN5 (Zenodo record 4656117) and
+ElectricityLoadDiagrams20112014 (UCI). \todo{Add the public link to the code
+repository and an archived release.} The repository contains the data
+preparation, the training and evaluation code, one configuration file per
+experimental cell, the random seeds, the script that draws the figures, the
+check of Proposition~\ref{prop:covariates} on the full covariate design, and the
+detection procedure of Section~\ref{sec:detection}.
+
+\appendix
+\section{Model and training settings}
+\label{app:settings}
+Table~\ref{tab:settings} lists the settings shared by the M5, NN5 and electricity
+experiments. No setting was tuned separately for a stride or a covariate cell.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{>{\raggedright\arraybackslash}p{3.2cm}
+  >{\raggedright\arraybackslash}p{11.2cm}}
+\toprule
+Setting & Value \\
+\midrule
+Context and horizon & 56 steps; 28 days (M5, NN5) or 24 hours (electricity) \\
+Scaling & Each series divided by its training maximum \\
+Windows & Windows whose targets are all zero are dropped \\
+Output & One linear head with a bias per slot; forecasts clipped at zero \\
+Covariate head & One linear map shared across slots, initialised at zero \\
+Mamba & Width 64, 4 blocks, state 16, convolution 4, expansion 2 (132{,}220 parameters) \\
+S4D & Width 64, 4 blocks, state 16 (32{,}108) \\
+LSTM & Width 64, 2 layers (52{,}460) \\
+MLP & Two hidden layers of width 64, GELU (9{,}708) \\
+Optimiser & AdamW, learning rate $10^{-3}$, weight decay $10^{-4}$, cosine schedule~\citep{loshchilov2017sgdr} \\
+Training & Squared error, batch 256, gradient norm clipped at 1, 10 epochs, no early stopping \\
+\bottomrule
+\end{tabular}
+\caption{Settings. Parameter counts are for M5 with covariates.}
+\label{tab:settings}
+\end{table}
 
 \bibliographystyle{plainnat}
 \bibliography{refs}
