@@ -245,7 +245,7 @@ tests hold (`artifacts/stride_study/review_experiments.md`).
 
 ## Still open
 
-- Authors, code/archive link, venue/preprint.
+- Authors, archived-release DOI, venue/preprint. (Code link added 20 Dec: https://github.com/UdaraN98/msc_research_code.)
 - The PDFs need recompiling (Overleaf). The Overleaf zips in `report/v5_attachments/`
   are stale until rebuilt.
 - Figures (20 Dec): every figure now reads the review runs too (windows O1/O2), and
