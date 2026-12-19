@@ -174,3 +174,80 @@ Found while checking, not raised by the review:
 - The paper listed a stride-14 cell on M5. It was never run there (only on NN5). Removed.
 - The abstract said aliased strides are "defaults" of popular tools; the library table says none is. Reworded.
 - The conclusion said a coprime stride has "no cost"; without covariates the aligned model is better. Reworded.
+
+# Response to the 19 December review
+
+All changes are in `paper/main.tex` and thesis chapters 1, 3, 5, 8 and 9. Experiments
+from the 17 December request: 3,600 runs, 0 failures; all 24 pre-specified confirmatory
+tests hold (`artifacts/stride_study/review_experiments.md`).
+
+## Main concerns
+
+1. **Novelty vs Saleem et al.** — **Done.** Covariate-led title, abstract and
+   contributions. The positional shortcut is now Lemma 1, called elementary in the
+   text. Every cell of Table 1 was re-checked against the published article. Three
+   corrections:
+   - their datasets are four real sets plus simulations;
+   - they already report error by issue hour;
+   - their ridge's calendar descriptors are not stated to be horizon-aligned.
+   New rows: data, seeds, and the embedding limit of the remedy.
+2. **One store; level collapse.** — **Done.**
+   - Ten stores × four families (Mamba: three stores). P1/P2 hold in 10/10 stores;
+     the nine new stores give p = 1/512 per family.
+   - Aligned beats stride 5 without covariates in 10/10 stores.
+   - Within-store seed SD is larger at stride 7 in 10/10 stores (sign p = 0.001).
+   - With the store as the unit, the dispersion test is significant only for the MLP.
+     This is reported as such (`dispersion_tests.md`).
+   - The hierarchy is defined precisely: four distinct levels on one store, each
+     weighted 1/4. The text states that the values are not comparable with the
+     leaderboard.
+3. **Theory explains less than implied.** — **Done; partly confirms the reviewer.**
+   - Null-space surgery on 672 runs (`surgery.md`): training forecasts are unchanged
+     and stride-5 test forecasts are unchanged. Off-phase test WRMSSE moves by up to
+     1.9. This confirms Cor. 1 directly.
+   - The free component carries 87% of the seed variance for the MLP (median 72% across
+     stores), but not for the LSTM, S4D or PatchTST.
+   - The AdamW claim is removed. The abstract no longer implies the theory explains
+     the instability. A limitation and a future-work item were added.
+4. **Remedy vs series identity.** — **Done; the reviewer was right.**
+   - Pre-specified (P7) embedding ablation (`embedding_ablation.md`). The random-offset
+     remedy fails with an embedding: the gap to stride 5 is +0.21 (MLP) and +0.34
+     (LSTM), against 0.005 and 0.012 without.
+   - The remedy is scoped to models without series identity in the abstract, results,
+     the recommendations table and the conclusion.
+5. **Scope; "underspecified" vs 40/40.** — **Done.**
+   - Scope is stated in the abstract and in a new Scope paragraph.
+   - A new paragraph explains why the positional solution is reached: the bias
+     gradient equals the per-slot mean, which is exactly the positional profile.
+6. **Dispersion test.** — **Done.** One-sided, stated. Centred permutation and
+   Brown–Forsythe are reported for every family, plus the O4/O5 replication.
+
+## Smaller points
+
+- **−0.30/+0.51 vs −0.28/+0.50:** per-run vs seed-mean, stated in the caption.
+- **Tables 3/4 (+0.15 vs +0.14):** a caption sentence explains the difference.
+- **Validation:** a new paragraph and appendix row. It is held out, logged for
+  monitoring only, and there is no early stopping.
+- **Per-level table:** added (Table "Error by hierarchy level"). Recommendation 4 now
+  cites it.
+- **LightGBM anecdote:** removed from the paper. The leaderboard-window origin of the
+  intro numbers is now stated.
+- **Detection:** now leads with gcd + error by issue phase. The formal test is
+  secondary.
+- **Library survey:** pinned to tag commits. "30 of 36" and the Darts wording were
+  re-verified at those commits. Third-party repos were checked: DeepAR stride 24 with
+  weekday/hour covariates; BuildingsBench random offset 0–23 per building at stride 24.
+  The wording was corrected.
+- **Free-direction appendix table:** added.
+- **Figure 2:** random-offset rows labelled.
+- **Electricity:** "costs nothing" softened to "little or nothing" (P4: 114/122). Also
+  new: no exact rotation on hourly data.
+
+## Still open
+
+- Authors, code/archive link, venue/preprint.
+- The PDFs need recompiling (Overleaf). The Overleaf zips in `report/v5_attachments/`
+  are stale until rebuilt.
+- Figures from `make_figures.py` other than Figure 2 still use the earlier dicts:
+  - Figure 7 (electricity) shows three seeds, as its caption says.
+  - Figure 5 shows four families.

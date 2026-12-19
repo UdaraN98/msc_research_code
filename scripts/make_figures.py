@@ -116,9 +116,13 @@ def fig_sampling(_):
             ax.plot([-0.5, days - 0.5], [yy, yy], color=GRID, lw=0.8, zorder=1)
             ax.plot(ends, [yy] * len(ends), ls='', marker=marker, ms=5.5, color=color, zorder=3)
         covered = len({e % 7 for s in series for e in s})
-        note = (f'{covered} of 7 weekdays' if len(series) == 1 else
-                'a different weekday per\nseries, all 7 over the panel')
-        ax.text(days + 2.6, np.mean(ys), note, va='center', fontsize=8.5)
+        if len(series) == 1:
+            ax.text(days + 2.6, ys[0], f'{covered} of 7 weekdays', va='center', fontsize=8.5)
+        else:                                          # label every series row
+            names = ['Fri', 'Sat', 'Sun', 'Mon', 'Tue', 'Wed', 'Thu']
+            for i, (yy, ends) in enumerate(zip(ys, series)):
+                ax.text(days + 2.6, yy, f'series {i + 1}: {names[ends[0] % 7]}',
+                        va='center', fontsize=8)
         ticks.append((np.mean(ys), label))
         y = ys[-1] - 1.15
     ax.axvline(issue, color=INK, lw=1.2, ls=(0, (4, 2.5)), zorder=2)

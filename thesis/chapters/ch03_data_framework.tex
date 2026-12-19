@@ -11,7 +11,8 @@ This chapter sets out the data, the evaluation design and the experimental
 harness shared by the remaining chapters. Three choices made here shape how
 every later result should be read:
 \begin{itemize}[noitemsep]
-  \item the study is confined to a single store;
+  \item the baselines and reconciliation study are confined to a single store
+        (the stride study later covers all ten);
   \item the stride study is evaluated on two earlier windows, not on the window where its defect was found;
   \item significance is tested on the evaluation metric itself.
 \end{itemize}
@@ -27,7 +28,9 @@ sales of 3{,}049 products in ten Walmart stores across three US states, from
 29 January 2011 to 22 May 2016, together with daily prices, a calendar of
 events and the days on which SNAP food-assistance benefits were paid.
 
-This thesis uses a single store, \textbf{CA\_1}. The restriction is a deliberate
+The baselines, the reconciliation study and most of the stride study use a
+single store, \textbf{CA\_1}; the stride study's main cells were later repeated
+on all ten stores (Section~\ref{sec:stride-stores}). The restriction is a deliberate
 consequence of the compute available. The study was designed around one Apple-silicon
 laptop, where one Mamba training run takes 1.5 to 3.5 hours (Section~\ref{sec:harness}), and the
 designs in later chapters need dozens of runs. A single store still gives 3{,}049

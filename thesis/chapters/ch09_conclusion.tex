@@ -16,15 +16,19 @@ with corrected exponential smoothing with MinTrace. It does
 not beat LightGBM.
 
 \paragraph{RQ2: stride aliasing.} When the stride of the training windows
-shares a factor with the seasonal period, a direct multi-step forecaster can
-learn the season from output position, and its forecasts from untrained phases
-are rotated by a computable offset. Calendar covariates do not repair this,
-because under aliasing their effects are not identified by the training data.
-The failure is off-phase: an aliased model is as accurate as a correctly
-trained one from the phase it was trained on and fails from the others. This
-holds on three datasets and four model families. A coprime stride, or a random
-window offset for each series, removes it, and a forecast-level test detects
-it. Aliased strides occur in published models, research code and tooling.
+shares a factor with the seasonal period, calendar covariates cannot repair
+the damage, because under aliasing their effects in a direct multi-step
+forecaster are not identified by the training data: off-phase, what they do is
+set by the seed and the architecture, and on M5 it was harmful on average for
+four of five families. Without covariates the forecaster learns the season from
+output position, and on daily data its forecasts from untrained phases are
+rotated by a computable offset. The failure is off-phase: an aliased model is
+about as accurate as a correctly trained one from the phase it was trained on
+and fails from the others. This holds on ten M5 stores, two further datasets
+and five model families, with all 24 pre-specified confirmatory tests passing.
+A coprime stride removes it; a random window offset for each series does so
+only for models without a series embedding. Computing the stride's gcd with the
+period and the error by issue phase detects it. Aliased strides occur in published models, research code and tooling.
 
 \paragraph{RQ3: reconciliation.} No. On a correctly specified backbone, no
 reconciliation method improves on summing the bottom-level forecasts for this

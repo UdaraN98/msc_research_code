@@ -59,25 +59,32 @@ Section~\ref{sec:rqs}:
 \section{Contributions}
 
 \begin{enumerate}
-  \item \textbf{A theory of stride aliasing in direct multi-step forecasters}
+  \item \textbf{Why calendar covariates cannot repair stride aliasing}
         (Chapter~\ref{ch:stride}). Building on the phase-support result of
-        Saleem et al.~\citep{saleem2026phase}, we show that under full aliasing
-        the training data cannot distinguish a forecaster that reads the
-        seasonal phase from one that memorises the season by output position,
-        and that the second rotates the season by a computable offset. We show
-        that under any aliasing the effects of calendar covariates are not
-        identified by the training data, so a forecast from an untrained phase
-        depends on quantities that only the optimisation path sets.
-  \item \textbf{Evidence that the failure is off-phase} (Chapter~\ref{ch:stride}).
-        On M5, a second daily dataset (NN5) and hourly electricity load, across
-        Mamba, S4D, an LSTM and an MLP, an aliased model is as accurate as a
-        correctly trained one from the phase it was trained on and fails from
-        the others. Its covariate effect is stable on-phase and varies in sign
-        between seeds or architectures off-phase.
+        Saleem et al.~\citep{saleem2026phase}, we show that under any aliasing
+        the effects of calendar covariates in a direct multi-step forecaster are
+        not identified by the training data, so a forecast from an untrained
+        phase depends on free constants that the data never set, and a forecast
+        from a trained phase does not. Removing that free component from 672
+        trained models confirms it. Without covariates, the training data cannot
+        distinguish a forecaster that reads the seasonal phase from one that
+        memorises the season by output position, and the trained networks take
+        the second, rotating the season by a computable offset.
+  \item \textbf{Evidence across stores, datasets and families}
+        (Chapter~\ref{ch:stride}). On ten M5 stores, a second daily dataset
+        (NN5) and hourly electricity load, across Mamba, S4D, an LSTM, an MLP
+        and a PatchTST-style transformer, covariates do not repair aliasing, and
+        an aliased model is about as accurate as a correctly trained one from
+        the phase it was trained on and fails from the others. Its covariate
+        effect is stable on-phase and varies between seeds off-phase. Predictions
+        for the stores and windows added last were registered in advance, and
+        all 24 confirmatory tests hold.
   \item \textbf{Remedies, detection and prevalence} (Chapter~\ref{ch:stride}).
-        A stride coprime with the period removes the failure, and so does
-        keeping the aliased stride with a random window offset for each series.
-        A forecast-level test detects the failure without retraining. Aliased
+        A stride coprime with the period removes the failure. Keeping the
+        aliased stride with a random window offset for each series also works,
+        but only for models without a series embedding. The stride's gcd with
+        the period, and the error by issue phase, detect the failure without
+        retraining. Aliased
         strides occur in published models, widely copied research code, an
         automatic tuner's search space and a commercial service's documentation.
   \item \textbf{State space models on hierarchical retail demand}
@@ -95,12 +102,13 @@ Section~\ref{sec:rqs}:
 
 \section{Scope}
 
-The study is confined to one Walmart store, CA\_1, with 3{,}049 items and a
-twelve-level hierarchy. This is a deliberate limit on compute: every
-conclusion about stride aliasing concerns the sampling pipeline, not the scale
-of the data, and the electricity and NN5 experiments test it on other data.
-The stride study is evaluated at two rolling origins that precede the window
-on which the defect was found (Chapter~\ref{ch:framework}). Sequence
+The baselines and the reconciliation study are confined to one Walmart store,
+CA\_1, with 3{,}049 items and a twelve-level hierarchy. This is a deliberate
+limit on compute. The stride study, which concerns the sampling pipeline rather
+than the scale of the data, was later extended to all ten M5 stores, and the
+electricity and NN5 experiments test it on other data. It is evaluated at
+windows that precede the one on which the defect was found
+(Chapter~\ref{ch:framework}), and its last additions were pre-specified. Sequence
 models train for a fixed ten epochs. Significance is tested on the evaluation
 metric itself.
 

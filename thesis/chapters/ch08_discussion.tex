@@ -82,20 +82,22 @@ needed to test whether reconciliation helps deep forecasters in general.
 \section{Limitations}
 
 \begin{itemize}
-  \item \textbf{One store.} All M5 results are for CA\_1. The stride-aliasing
-        results are replicated on NN5 and on electricity load, so the mechanism
-        does not rest on this store. The parity and reconciliation results do.
-  \item \textbf{No separate held-out window.} The stride study is evaluated
-        at two origins that played no part in finding the defect, but some of
-        its design choices, such as the aligned control and the remedy cells,
-        were added after seeing results at those origins. The qualitative
-        findings hold at both origins, in every family and on every dataset;
-        their magnitudes have not been confirmed on a further window. The
+  \item \textbf{Stores.} The stride study's main cells run on all ten M5
+        stores, but the stores share a calendar and the same items, so they are
+        not independent samples. Mamba ran on three stores, and the
+        weekday-only, remedy and embedding cells on CA\_1 only. The parity and
+        reconciliation results rest on CA\_1 alone.
+  \item \textbf{Held-out evidence.} The stride study is evaluated at windows
+        that played no part in finding the defect, but some design choices,
+        such as the aligned control and the remedy cells, were added after
+        seeing results on the first two. The nine other stores, the NN5 window
+        O3 and the electricity window O3 were pre-specified and untouched, and
+        all 24 confirmatory tests on them hold. The
         parity and reconciliation results of Chapters~\ref{ch:baselines}
         and~\ref{ch:reconciliation} rest mainly on O3, the window on which the
         defect was found.
-  \item \textbf{Seeds.} The M5 headline cells use five seeds on two origins;
-        other cells use three. Seed-level statistics with three seeds cannot
+  \item \textbf{Seeds.} The M5 headline cells on CA\_1 use five seeds on four
+        windows; the other stores and cells use three, NN5 and electricity ten. Seed-level statistics with three seeds cannot
         reach conventional significance on their own.
   \item \textbf{Training budget.} Sequence models train for a fixed ten
         epochs. This keeps comparisons between cells fair, but longer training
@@ -104,13 +106,19 @@ needed to test whether reconciliation helps deep forecasters in general.
         integer period. Saleem et al.\ show that the gcd rule fails for
         non-integer or drifting periods. Multiple seasonalities, such as the
         daily and weekly cycles of hourly load, were not studied separately.
-  \item \textbf{Model families.} Four families were tested. A transformer
-        family was planned and not run. The S4D variant used here does not
+  \item \textbf{Model families.} Five families were tested; the transformer
+        is a compact PatchTST-style model, not the reference implementation.
+        Recursive models such as DeepAR, which have no slot-specific
+        parameters, are outside the theory and were not tested. The S4D variant used here does not
         recover the weekly phase reliably from its input without covariates,
         which inflates its coprime-stride baselines.
   \item \textbf{Mechanism coverage.} The identifiability argument explains why
-        covariate effects are unconstrained off-phase. It does not explain the
-        larger part of the covariate damage on M5, which arises in training.
+        covariate effects are unconstrained off-phase, and removing the free
+        component confirms that off-phase forecasts depend on it. Only for the
+        MLP does it carry most of the seed dependence; in the other families
+        the damage lies in a backbone fitted jointly with unidentified weights,
+        which the theory does not describe. The exact rotation holds on daily
+        data but not on hourly electricity.
   \item \textbf{Baselines.} Exponential smoothing with MinTrace and N-BEATS
         were corrected after an audit; the corrections are documented in
         Chapters~\ref{ch:baselines} and~\ref{ch:reproducibility}.
@@ -119,16 +127,16 @@ needed to test whether reconciliation helps deep forecasters in general.
 \section{Future work}
 
 \begin{itemize}[noitemsep]
-  \item Repeat the stride study on stores with richer hierarchies and on the
-        full M5 panel, and test reconciliation on a hierarchy with many
-        distinct aggregates.
+  \item Repeat the stride study on the full M5 panel, modelled across stores,
+        and test reconciliation on a hierarchy with many distinct aggregates.
   \item Study multiple seasonalities, where a stride can be coprime with one
         period and aliased with another.
-  \item Test transformer and autoregressive-decoder models: a decoder that
+  \item Test autoregressive-decoder models: a decoder that
         emits one step at a time has no fixed output slot, and the theory
         predicts it should be less exposed to the positional shortcut.
   \item Explain the training-time route by which covariates damage an aliased
-        model.
+        model: how the backbone co-adapts with an unidentified covariate head,
+        which the theory leaves open for the LSTM, S4D and PatchTST.
   \item Turn the detection test into a check that forecasting libraries run
         automatically when the stride shares a factor with a declared period.
 \end{itemize}
