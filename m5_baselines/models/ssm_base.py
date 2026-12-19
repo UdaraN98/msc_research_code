@@ -251,8 +251,13 @@ class SSMGlobalBase(BaseModel):
         self.cond_film       = bool(cond_cfg.get('film_selectivity',  False))
         self.cond_hier_film  = bool(cond_cfg.get('hier_film',         False))
         self.cond_emb_dim    = int(cond_cfg.get('emb_dim', 16))
+        # series_embedding: a learned per-series vector fed to the MLP / LSTM
+        # input (DeepAR-style item identity; review of 19 Dec, concern 4).
+        # Uses the same series index as the Mamba conditioning above.
+        self.cond_series_emb = bool(cond_cfg.get('series_embedding', False))
         self.conditioning_enabled = (
             self.cond_per_series or self.cond_embedding or self.cond_film
+            or self.cond_series_emb
         )
         # Built during fit() when conditioning_enabled
         self.series_id_to_idx:   dict = {}

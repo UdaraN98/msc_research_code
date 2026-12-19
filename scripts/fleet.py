@@ -44,7 +44,8 @@ from typing import NamedTuple
 ROOT = Path(__file__).resolve().parent.parent
 BASE = ROOT / 'artifacts' / 'review_runs'
 STALE_S = 20 * 60
-DEVICES = {'mac': 'mps', 'pod': 'cuda'}
+# pod2: a second worker on the pod, with its own claims (scripts/cloud/fleet_pod_solo.sh)
+DEVICES = {'mac': 'mps', 'pod': 'cuda', 'pod2': 'cuda'}
 ENTRY = {'m5': ('train_stage1.py', 'stride_'), 'nn5': ('train_nn5.py', 'nn5_stride_'),
          'electricity': ('train_electricity.py', 'elec_stride_')}
 NEEDS = {'nn5': 'data/raw/nn5', 'electricity': 'data/raw/electricity'}
@@ -232,7 +233,8 @@ def work(a):
     sha = (BASE / 'CODE_SHA').read_text().strip()
     jobs = read_jobs()
     if a.only:
-        jobs = [j for j in jobs if a.only in j.id]
+        keys = a.only.split(',')
+        jobs = [j for j in jobs if any(k in j.id for k in keys)]
     if not a.mamba_workers:
         jobs = [j for j in jobs if not j.mamba]
     check_data(jobs)
@@ -341,7 +343,7 @@ def main(argv=None):
     w.add_argument('--threads', type=int, default=2)
     w.add_argument('--stagger', type=float, default=5)
     w.add_argument('--limit', type=int, default=0, help='stop after starting this many')
-    w.add_argument('--only', default='', help='jobs whose id contains this (timing tests)')
+    w.add_argument('--only', default='', help='jobs whose id contains any of these comma-separated strings')
     w.set_defaults(fn=work)
     a = ap.parse_args(argv)
     return a.fn(a)

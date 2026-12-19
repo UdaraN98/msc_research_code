@@ -1,0 +1,29 @@
+# Review of 19 Dec, concern 4: configs/stride_s7_nocov.yaml plus a learned per-series
+# embedding (DeepAR-style item identity) for the MLP and LSTM.  Only the
+# conditioning block differs from stride_s7_nocov.yaml.
+train:
+  autocast: false
+  compile:  false
+  stride:   7
+  holdout_val: true
+  early_stopping:
+    enabled: false
+models:
+  # Same fixed budget for every family (scripts/train_stage1.py --model).
+  mamba_global:
+    epochs: 10
+  s4_global:
+    epochs: 10
+  lstm_global:
+    epochs: 10
+  mlp_global:
+    epochs: 10
+  patchtst_global:
+    epochs: 10
+future_covariates:
+  enabled: false
+inference:
+  phase_aligned: false
+conditioning:
+  series_embedding: true
+  emb_dim: 16

@@ -78,3 +78,31 @@ Proposition 2 says it is not determined by the training data.
   confirmation.
 - Every run is reported. A prediction that fails is reported as failed in the paper
   and the thesis. A run is repeated only if it crashed.
+
+## Addendum, 19 Dec 2026: series identity and the random-offset remedy (written before any run)
+
+A review asked whether the random-offset remedy (each series' stride-7 grid shifted
+by its own random offset) still works when the model knows which series it is
+looking at, as DeepAR-style models with item embeddings do. Without identity the
+network cannot tell a series' trained phase from the input alone, so it has to read
+the phase from the context. With identity it could store each series' phase and
+keep a per-series positional shortcut.
+
+**Design.** MLP and LSTM with a learned 16-dimensional series embedding
+(`conditioning.series_embedding`; concatenated to the input, at every step for the
+LSTM). Store CA_1, windows O1 and O2, seeds 42, 1, 7. Cells: s7, s7r and s5, each
+with and without covariates (configs `stride_*_emb_*.yaml`), 72 runs. They are
+compared with the existing runs of the same cells without an embedding (same
+seeds, windows and window draws).
+
+**Prediction (P7).** Without covariates the remedy fails with an embedding:
+mean WRMSSE of s7r_emb exceeds that of s5_emb by more than 0.10, in both families.
+Without an embedding the gap is about 0.01 (MLP) and 0.01 (LSTM).
+Decision rule per family, fixed now: gap <= 0.05 means the remedy survives; gap
+> 0.10 means it fails; in between is reported as partial. Means are over the three
+seeds and two windows. With three seeds no significance test is attempted; every
+run is reported.
+
+**Checks.** s7_emb should stay aliased (WRMSSE far above s5_emb, shift -2), and
+s5_emb should be close to s5 without an embedding. No prediction is made for the
+cells with covariates.

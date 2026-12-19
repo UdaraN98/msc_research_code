@@ -72,3 +72,7 @@ data/processed/stores
 artifacts/stride_cuda*/
 artifacts/review_runs*/
 logs/
+
+# Review of 19 Dec: per-run outputs (summaries are committed in artifacts/stride_study/)
+artifacts/embedding_ablation/
+artifacts/stride_study/surgery/

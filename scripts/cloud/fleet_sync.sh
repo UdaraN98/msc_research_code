@@ -18,7 +18,8 @@ round() {
   rsync -az -e "$SSH" --exclude '.*' "$L/state/mac/" "$R/state/mac/" &&
   # results before claims: a claim must not say "done" before the run is here
   rsync -az --ignore-existing -e "$SSH" "$R/runs/" "$L/runs/" &&
-  rsync -az -e "$SSH" --exclude '.*' "$R/state/pod/" "$L/state/pod/"
+  # every worker on the pod (pod, pod2), but never the Mac's own claims
+  rsync -az -e "$SSH" --exclude '.*' --exclude /mac "$R/state/" "$L/state/"
 }
 while :; do
   if round; then date '+%F %T  synced' > "$L/last_sync"

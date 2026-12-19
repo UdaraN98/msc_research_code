@@ -31,10 +31,14 @@ class LSTMNet(nn.Module):
     """
 
     def __init__(self, input_dim: int, d_model: int, n_layers: int, horizon: int,
-                 future_cov_dim: int = 0):
+                 future_cov_dim: int = 0, n_series: int = 0, emb_dim: int = 16):
         super().__init__()
+        # Optional series identity, as in DeepAR: a learned vector per series
+        # concatenated to the input at every step.  Off (n_series = 0) by default.
+        self.emb = nn.Embedding(n_series, emb_dim) if n_series else None
+        extra = emb_dim if n_series else 0
         # No dropout: the training loop's val pass assumes no stochastic layers.
-        self.lstm = nn.LSTM(input_dim, d_model, num_layers=n_layers, batch_first=True)
+        self.lstm = nn.LSTM(input_dim + extra, d_model, num_layers=n_layers, batch_first=True)
         self.norm = nn.LayerNorm(d_model)
         self.head = nn.Linear(d_model, horizon)
 
@@ -50,7 +54,12 @@ class LSTMNet(nn.Module):
             self.future_head = None
 
     def forward(self, x: torch.Tensor,
-                future_cov: torch.Tensor | None = None) -> torch.Tensor:
+                future_cov: torch.Tensor | None = None,
+                series_idx: torch.Tensor | None = None) -> torch.Tensor:
+        if self.emb is not None:
+            e = (self.emb(series_idx) if series_idx is not None
+                 else x.new_zeros(x.shape[0], self.emb.embedding_dim))
+            x = torch.cat([x, e.unsqueeze(1).expand(-1, x.shape[1], -1)], dim=-1)
         out, _ = self.lstm(x)            # (B, L, d_model)
         h = self.norm(out[:, -1, :])     # last-step representation
         z = self.head(h)                 # (B, horizon)
@@ -77,5 +86,7 @@ class LSTMGlobalModel(SSMGlobalBase):
         fc_dim = self.future_cov_dim if self.future_cov_enabled else 0
         logger.info(f"LSTM: d_model={self.d_model}, n_layers={self.n_layers}, "
                     f"input_dim={self.input_dim}, future_cov_dim={fc_dim}")
+        n_series = len(self.series_id_to_idx) if self.cond_series_emb else 0
         return LSTMNet(self.input_dim, self.d_model, self.n_layers, self.horizon,
-                       future_cov_dim=fc_dim)
+                       future_cov_dim=fc_dim, n_series=n_series,
+                       emb_dim=self.cond_emb_dim)
