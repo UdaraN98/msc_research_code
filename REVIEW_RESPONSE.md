@@ -245,9 +245,10 @@ tests hold (`artifacts/stride_study/review_experiments.md`).
 
 ## Still open
 
-- Authors, code/archive link, venue/preprint.
+- Authors, archived-release DOI, venue/preprint. (Code link added 20 Dec: https://github.com/UdaraN98/msc_research_code.)
 - The PDFs need recompiling (Overleaf). The Overleaf zips in `report/v5_attachments/`
   are stale until rebuilt.
-- Figures from `make_figures.py` other than Figure 2 still use the earlier dicts:
-  - Figure 7 (electricity) shows three seeds, as its caption says.
-  - Figure 5 shows four families.
+- Figures (20 Dec): every figure now reads the review runs too (windows O1/O2), and
+  each plotted mean is still checked against its table. The families, covariate-seed,
+  electricity (ten seeds) and NN5 figures add PatchTST. A new figure shows the
+  covariate effect in each of the ten stores (paper and thesis).
