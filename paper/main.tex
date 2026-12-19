@@ -832,8 +832,8 @@ instability comes with the covariates, not from optimisation noise in general.
 \begin{figure}[t]
 \centering
 \includegraphics[width=\textwidth]{figures/covariate_seeds.pdf}
-\caption{M5: effect of adding calendar covariates, one point per random seed
-(five seeds, averaged over the two origins, sorted within each group).
+\caption{M5 store CA\_1: effect of adding calendar covariates, one point per
+random seed (five seeds, averaged over the two origins, sorted within each group).
 ``On-phase'' is stride~7 with the aligned grid. At stride~7 the size and the
 sign of the effect depend on the seed; in the other two groups they vary
 little.}
@@ -1171,6 +1171,7 @@ aliasing with this weakness; the aligned control does not.
 Everything above is on store CA\_1. Table~\ref{tab:stores} repeats the
 stride-7, aligned and stride-5 cells on all ten stores, with three seeds and two
 windows per store; on the nine other stores these runs were pre-specified.
+Figure~\ref{fig:stores} shows the covariate effect store by store.
 
 \begin{table}[h]
 \centering\small
@@ -1204,6 +1205,17 @@ confirmatory tests (P1, P2) use the nine stores other than CA\_1, with the store
 as the unit: $p = 1/512$ in every family, Holm-corrected $p = 0.023$.}
 \label{tab:stores}
 \end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/stores.pdf}
+\caption{Effect of adding calendar covariates in each M5 store (windows O1 and
+O2 averaged). Markers: mean over seeds 42, 1 and 7; lines: range over those
+seeds. At stride~7 the effect is mostly harmful and its seed range wide in
+every store; on-phase and at stride~5 it is small or helpful and the seeds
+agree. Mamba, run on three stores, is in Table~\ref{tab:stores}.}
+\label{fig:stores}
+\end{figure}
 
 \begin{itemize}[noitemsep]
   \item \textbf{Every store shows the failure.} Stride~7 is worse than stride~5
@@ -1286,7 +1298,7 @@ Mamba was run at stride 24 and 25 only.
 \centering
 \includegraphics[width=\textwidth]{figures/electricity.pdf}
 \caption{Electricity: mean RMSSE by the hour at which the forecast is issued,
-without covariates (two origins, three seeds). Error returns to the level of
+without covariates (two origins, ten seeds). Error returns to the level of
 the coprime strides, or below it, at the hours where training contexts ended, and
 rises between them. Mamba, run at strides 24 and 25 only, is in
 Table~\ref{tab:elec}.}

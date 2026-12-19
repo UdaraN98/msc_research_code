@@ -9,8 +9,11 @@ documents report (REPORTED below), so a figure cannot drift from its table.
   .venv/bin/python scripts/make_figures.py
   .venv/bin/python scripts/make_figures.py --preview /tmp/figs --only electricity
 
-Run outputs live in two trees, artifacts/stride (Mac) and artifacts/stride_cuda
-(A40).  A seed run on both devices is counted once; the Mac run is used.
+Run outputs live in three trees: artifacts/stride (Mac), artifacts/stride_cuda
+(A40) and artifacts/review_runs/runs (the reviewer-requested runs, Mac and GPU).
+A seed run in more than one tree is counted once, from the first tree.  Figures
+use evaluation windows O1 and O2 only, as the tables do; the other M5 stores
+live under review_runs/runs/stores and are read by stores_table().
 
 Colour means the same thing everywhere: orange = forecasting from an untrained
 phase, aqua = an aliased model on a trained phase, blue = phase-diverse
@@ -31,14 +34,15 @@ from matplotlib.lines import Line2D  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 ART = ROOT / 'artifacts'
-ROOTS = [ART / 'stride', ART / 'stride_cuda']       # first match wins
+ROOTS = [ART / 'stride', ART / 'stride_cuda', ART / 'review_runs/runs']   # first match wins
+WINDOWS = ('O1', 'O2')                                # the windows the tables report
 
 OFF, ON, COP = '#f47230', '#00b894', '#257de0'
 INK, MUTED, GRID = '#191919', '#666666', '#dddddd'
 WIDTH = 6.3                                           # text width, inches (16 cm)
 
 FAMILIES = [('mamba_global', 'Mamba'), ('mlp_global', 'MLP'),
-            ('lstm_global', 'LSTM'), ('s4_global', 'S4D')]
+            ('lstm_global', 'LSTM'), ('s4_global', 'S4D'), ('patchtst_global', 'PatchTST')]
 
 plt.rcParams.update({
     'font.family': 'STIXGeneral', 'mathtext.fontset': 'stix', 'font.size': 9,
@@ -62,7 +66,7 @@ def run_dirs():
     for root in ROOTS:
         for p in sorted(root.rglob('stage1_summary.json')):
             rel = p.relative_to(root).parts[:-1]
-            if rel[0].startswith('_'):
+            if rel[0].startswith('_') or rel[0] == 'stores':
                 continue
             if rel[0] in ('nn5', 'electricity'):
                 key = rel[:4]
@@ -70,8 +74,22 @@ def run_dirs():
                 key = ('m5', 'mamba_global', *rel[:2])
             else:
                 key = ('m5', *rel[:3])
-            out.setdefault((*key, int(rel[-1].removeprefix('seed_'))), p.parent)
+            if key[2] in WINDOWS:
+                out.setdefault((*key, int(rel[-1].removeprefix('seed_'))), p.parent)
     return out
+
+
+def stores_table(runs):
+    """WRMSSE of the ten-store cells: CA_1 from runs(), the other nine stores
+    from review_runs/runs/stores/<store>/<model>/<origin>/<cell>/seed_<n>."""
+    rows = [('CA_1', m, o, c, s, json.loads((d / 'stage1_summary.json').read_text())['wrmsse'])
+            for (ds, m, o, c, s), d in runs.items() if ds == 'm5' and s in (42, 1, 7)]
+    for p in sorted((ART / 'review_runs/runs/stores').rglob('stage1_summary.json')):
+        st, m, o, c, sd = p.relative_to(ART / 'review_runs/runs/stores').parts[:-1]
+        if o in WINDOWS:
+            rows.append((st, m, o, c, int(sd.removeprefix('seed_')),
+                         json.loads(p.read_text())['wrmsse']))
+    return pd.DataFrame(rows, columns=['store', 'model', 'origin', 'cell', 'seed', 'value'])
 
 
 def m5_table(runs):
@@ -247,16 +265,18 @@ REPORTED = {                                           # tab:m5-families, none /
     ('mlp_global', 's7r'): (0.767, 0.575), ('lstm_global', 's7r'): (0.753, 0.569),
     ('s4_global', 's7r'): (1.008, 0.595), ('mlp_global', 's7u'): (0.770, 0.580),
     ('lstm_global', 's7u'): (0.757, 0.584), ('s4_global', 's7u'): (1.011, 0.616),
+    ('patchtst_global', 's7'): (1.202, 1.133), ('patchtst_global', 's7a'): (0.581, 0.559),
+    ('patchtst_global', 's5'): (0.740, 0.566),
 }
 
 
 def fig_families(runs):
     t = m5_table(runs).groupby(['model', 'cell']).value.mean()
-    fig, axes = plt.subplots(1, 4, figsize=(WIDTH, 2.75), sharex=True, sharey=True)
+    fig, axes = plt.subplots(1, 5, figsize=(WIDTH, 2.75), sharex=True, sharey=True)
     for ax, (model, name) in zip(axes, FAMILIES):
         for i, (cell, _, color, marker) in enumerate(SCHEMES):
             if (model, f'{cell}_cov') not in t:
-                ax.text(1.06, i, 'not run', ha='center', va='center', fontsize=7.5, color=MUTED)
+                ax.text(1.06, i, 'not run', ha='center', va='center', fontsize=7, color=MUTED)
                 continue
             none, cov = t[model, f'{cell}_nocov'], t[model, f'{cell}_cov']
             for v, r in zip((none, cov), REPORTED[model, cell]):
@@ -270,7 +290,7 @@ def fig_families(runs):
     axes[0].set_yticks(range(len(SCHEMES)), [s[1] for s in SCHEMES], color=INK)
     axes[0].set_ylim(len(SCHEMES) - 0.5, -0.5)
     axes[0].set_xlim(0.4, 1.7)
-    axes[0].set_xticks([0.5, 1.0, 1.5])
+    axes[0].set_xticks([0.5, 1.0, 1.5], ['0.5', '1.0', '1.5'])
     fig.supxlabel('Mean WRMSSE (lower is better)', fontsize=9, x=0.6, y=0.055)
     fig.legend(handles=[handle(MUTED, 'o', '', 'Without covariates', mfc='white'),
                         handle(MUTED, 'o', '', 'With covariates')],
@@ -284,9 +304,10 @@ def fig_covariate_seeds(runs):
     cells = [('s7', 'Stride 7', OFF, 'o'), ('s7a', 'Stride 7,\non-phase', ON, 's'),
              ('s5', 'Stride 5', COP, 'D')]
     reported = {('mamba_global', 's7'): 0.20, ('mlp_global', 's7'): 0.16,
-                ('lstm_global', 's7'): 0.24, ('s4_global', 's7'): 0.20}
+                ('lstm_global', 's7'): 0.24, ('s4_global', 's7'): 0.20,
+                ('patchtst_global', 's7'): 0.08}
     w = t.pivot_table(index=['model', 'origin', 'seed'], columns='cell', values='value')
-    fig, axes = plt.subplots(1, 4, figsize=(WIDTH, 2.4), sharey=True)
+    fig, axes = plt.subplots(1, 5, figsize=(WIDTH, 2.4), sharey=True)
     jitter = np.linspace(-0.22, 0.22, 5)
     for ax, (model, name) in zip(axes, FAMILIES):
         ax.axhline(0, color=MUTED, lw=1)
@@ -297,7 +318,8 @@ def fig_covariate_seeds(runs):
                 check(f'{model} {cell} SD', delta.std(ddof=1), reported[model, cell], 6e-3)
             ax.plot(i + jitter, np.sort(delta), ls='', marker=marker, ms=4.8, color=color,
                     mec='white', mew=0.5)
-        ax.set_xticks(range(3), ['Stride 7', 'On-phase', 'Stride 5'], fontsize=7.5)
+        ax.set_xticks(range(3), ['Stride 7', 'On-phase', 'Stride 5'], fontsize=7, rotation=35,
+                      ha='right', rotation_mode='anchor')
         ax.set_xlim(-0.5, 2.5)
         ax.set_title(name)
         ax.grid(axis='x', visible=False)
@@ -309,11 +331,12 @@ def fig_covariate_seeds(runs):
 
 
 ELEC = {                                               # tab:elec, trained / other hours
-    ('mlp_global', 8): (0.614, 0.657), ('mlp_global', 12): (0.611, 0.723),
-    ('mlp_global', 24): (0.668, 0.922), ('lstm_global', 8): (0.659, 0.745),
-    ('lstm_global', 12): (0.677, 0.999), ('lstm_global', 24): (0.716, 1.195),
-    ('s4_global', 8): (0.752, 0.976), ('s4_global', 12): (0.784, 1.263),
-    ('s4_global', 24): (0.813, 1.574),
+    ('mlp_global', 8): (0.614, 0.656), ('mlp_global', 12): (0.616, 0.725),
+    ('mlp_global', 24): (0.667, 0.937), ('lstm_global', 8): (0.654, 0.743),
+    ('lstm_global', 12): (0.673, 0.955), ('lstm_global', 24): (0.715, 1.165),
+    ('s4_global', 8): (0.758, 0.970), ('s4_global', 12): (0.783, 1.270),
+    ('s4_global', 24): (0.860, 1.636), ('patchtst_global', 8): (0.561, 0.699),
+    ('patchtst_global', 12): (0.551, 0.779), ('patchtst_global', 24): (0.579, 0.994),
 }
 
 
@@ -323,7 +346,7 @@ def fig_electricity(runs):
     m = t.groupby(['model', 'cell', 'phase']).mean_rmsse.mean()
     trained = t.groupby(['cell', 'phase']).trained.agg(['min', 'max'])
     fams = [f for f in FAMILIES if f[0] != 'mamba_global']
-    fig, axes = plt.subplots(3, 3, figsize=(WIDTH, 4.5), sharex=True, sharey=True)
+    fig, axes = plt.subplots(len(fams), 3, figsize=(WIDTH, 5.7), sharex=True, sharey=True)
     for i, (model, name) in enumerate(fams):
         coprime = (m[model, 's23_nocov'] + m[model, 's25_nocov']) / 2
         for j, s in enumerate((24, 12, 8)):
@@ -342,20 +365,20 @@ def fig_electricity(runs):
                 ax.set_title(f'Stride {s} ($g = {s}$)')
             if j == 0:
                 ax.set_ylabel(f'{name}\nRMSSE')
-            if i == 2:
+            if i == len(fams) - 1:
                 ax.set_xlabel('Hour of day the forecast is issued')
     axes[0, 0].set_xticks(range(0, 24, 6))
     axes[0, 0].set_ylim(0.4, None)
     fig.legend(handles=[handle(OFF, label='Aliased stride'),
                         handle(ON, 's', '', 'Aliased stride, trained hour'),
                         handle(COP, ls=(0, (4, 1.6)), label='Coprime strides (23 and 25)')],
-               loc='upper center', ncols=3, bbox_to_anchor=(0.53, 1.02))
-    fig.tight_layout(rect=(0, 0, 1, 0.97), w_pad=0.8, h_pad=0.8)
+               loc='upper center', ncols=3, bbox_to_anchor=(0.53, 1.015))
+    fig.tight_layout(rect=(0, 0, 1, 0.975), w_pad=0.8, h_pad=0.8)
     return fig
 
 
-NN5 = {'mlp_global': (0.616, 1.146), 'lstm_global': (0.616, 1.194),
-       's4_global': (0.631, 1.197)}                    # tab:nn5-phase, no covariates
+NN5 = {'mlp_global': (0.616, 1.133), 'lstm_global': (0.616, 1.179),
+       's4_global': (0.631, 1.183), 'patchtst_global': (0.597, 0.941)}   # tab:nn5-phase
 
 
 def fig_nn5(runs):
@@ -368,30 +391,65 @@ def fig_nn5(runs):
     assert not days.duplicated(key).any()
     cop = t[t.cell == 's5_nocov'].drop(columns='expected_offset').merge(days, on=key)
     cop = cop.groupby(['model', 'expected_offset']).mean_rmsse.mean()
-    fig, axes = plt.subplots(1, 3, figsize=(WIDTH, 2.3), sharey=True)
+    fig, axes = plt.subplots(1, len(fams), figsize=(WIDTH, 2.3), sharey=True)
     for ax, (model, name) in zip(axes, fams):
         y = off[model]
         trained, other = NN5[model]
         check(f'NN5 {model} trained', y[0], trained)
-        # The table pools squared errors over the six days before the root, so
-        # its value sits slightly above the mean of the six plotted points.
-        pooled = [json.loads((d / 'stage1_summary.json').read_text())['mean_rmsse_untrained']
-                  for (ds, mod, _, c, _), d in runs.items()
-                  if (ds, mod, c) == ('nn5', model, 's7_nocov')]
-        check(f'NN5 {model} other', np.mean(pooled), other)
+        check(f'NN5 {model} other', y[1:].mean(), other)   # mean over the six other days
         ax.plot(cop[model].index, cop[model], color=COP, lw=1.3, ls=(0, (4, 1.6)))
         ax.plot(y.index, y, color=OFF, marker='o', ms=4.2)
         ax.plot(0, y[0], marker='s', ms=6, color=ON, mec='white', mew=0.6, zorder=4)
         ax.set_title(name)
         ax.set_xticks(range(7))
-    axes[1].set_xlabel('Days between the trained weekday and the issue day')
+    fig.supxlabel('Days between the trained weekday and the issue day', fontsize=9, y=0.04)
     axes[0].set_ylabel('Mean RMSSE')
     axes[0].set_ylim(0.4, None)
     fig.legend(handles=[handle(OFF, 'o', label='Stride 7'),
                         handle(ON, 's', '', 'Stride 7, trained weekday'),
                         handle(COP, ls=(0, (4, 1.6)), label='Stride 5')],
                loc='upper center', ncols=3, bbox_to_anchor=(0.53, 1.04))
-    fig.tight_layout(rect=(0, 0, 1, 0.95), w_pad=0.8)
+    fig.tight_layout(rect=(0, 0.03, 1, 0.95), w_pad=0.8)
+    return fig
+
+
+STORES = {'mlp_global': (0.36, -0.15), 'lstm_global': (0.17, -0.13),
+          's4_global': (0.07, -0.28), 'patchtst_global': (-0.05, -0.13)}   # tab:stores
+
+
+def fig_stores(runs):
+    """Covariate effect in every store: seed means (over windows) and their range."""
+    t = stores_table(runs)
+    w = t.pivot_table(index=['store', 'model', 'seed', 'origin'], columns='cell', values='value')
+    cells = [('s7', 'Stride 7', OFF, 'o', -0.22), ('s7a', 'Stride 7, on-phase', ON, 's', 0.0),
+             ('s5', 'Stride 5', COP, 'D', 0.22)]
+    stores = ['CA_1', 'CA_2', 'CA_3', 'CA_4', 'TX_1', 'TX_2', 'TX_3', 'WI_1', 'WI_2', 'WI_3']
+    fams = [f for f in FAMILIES if f[0] != 'mamba_global']
+    fig, axes = plt.subplots(1, len(fams), figsize=(WIDTH, 3.6), sharey=True, sharex=True)
+    for ax, (model, name) in zip(axes, fams):
+        ax.axvline(0, color=MUTED, lw=1)
+        for cell, _, color, marker, dy in cells:
+            eff = (w[f'{cell}_cov'] - w[f'{cell}_nocov']).xs(model, level='model')
+            seed = eff.groupby(['store', 'seed']).mean()        # average the two windows
+            store = seed.groupby('store').mean()
+            assert sorted(store.index) == stores, (model, cell, list(store.index))
+            if cell in ('s7', 's5'):
+                check(f'{model} {cell} store mean', store.mean(),
+                      STORES[model][0 if cell == 's7' else 1], 6e-3)
+            for i, st in enumerate(stores):
+                v = seed.loc[st]
+                ax.plot([v.min(), v.max()], [i + dy] * 2, color=color, lw=1.1, alpha=0.6)
+                ax.plot(store[st], i + dy, marker=marker, ms=3.8, color=color, ls='',
+                        mec='white', mew=0.4)
+        ax.set_title(name)
+        ax.grid(axis='y', visible=False)
+        ax.tick_params(axis='y', length=0)
+    axes[0].set_yticks(range(len(stores)), [s.replace('_', ' ') for s in stores], color=INK)
+    axes[0].set_ylim(len(stores) - 0.5, -0.6)
+    fig.supxlabel('Change in WRMSSE from adding covariates (right is worse)', fontsize=9, y=0.03)
+    fig.legend(handles=[handle(c[2], c[3], label=c[1]) for c in cells],
+               loc='upper center', ncols=3, bbox_to_anchor=(0.53, 1.03))
+    fig.tight_layout(rect=(0, 0.03, 1, 0.95), w_pad=0.6)
     return fig
 
 
@@ -494,6 +552,7 @@ FIGURES = {                                            # name -> (function, docu
     'synthetic': (fig_synthetic, 'paper thesis'),
     'families': (fig_families, 'paper thesis'),
     'covariate_seeds': (fig_covariate_seeds, 'paper thesis'),
+    'stores': (fig_stores, 'paper thesis'),
     'electricity': (fig_electricity, 'paper thesis'),
     'nn5': (fig_nn5, 'thesis'),
     'origins': (fig_origins, 'thesis'),
