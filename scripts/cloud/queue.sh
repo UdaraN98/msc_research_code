@@ -8,6 +8,9 @@
 set -uo pipefail
 cd /workspace/Research_implementations
 export M5_DEVICE=cuda ART=artifacts/stride_cuda RESUME=1
+# nproc reports the HOST's cores (e.g. 96) while the pod gets ~9 vCPU: cap the
+# per-process thread pools so four parallel lanes do not oversubscribe the CPU.
+export OMP_NUM_THREADS=${OMP_NUM_THREADS:-2} MKL_NUM_THREADS=${MKL_NUM_THREADS:-2}
 mkdir -p "$ART" logs
 SEEDS10="42 1 7 3 11 13 17 19 23 29"
 HEADLINE="s7_nocov s7_cov s7a_nocov s7a_cov s5_nocov s5_cov"

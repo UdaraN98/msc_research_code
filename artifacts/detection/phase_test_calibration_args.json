@@ -1,0 +1,19 @@
+{
+  "reps": 100,
+  "controls": 19,
+  "periods": [
+    7,
+    12,
+    24
+  ],
+  "steps": 800,
+  "batch": 256,
+  "hidden": 128,
+  "n_series": 100,
+  "n_cycles": 40,
+  "n_perm": 999,
+  "alpha": 0.05,
+  "workers": 4,
+  "out": "artifacts/detection",
+  "quick": false
+}

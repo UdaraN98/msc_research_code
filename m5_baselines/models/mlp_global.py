@@ -33,11 +33,16 @@ class MLPNet(nn.Module):
     """
 
     def __init__(self, input_dim: int, d_model: int, horizon: int,
-                 seq_len: int = SEQ_LEN, future_cov_dim: int = 0):
+                 seq_len: int = SEQ_LEN, future_cov_dim: int = 0,
+                 n_series: int = 0, emb_dim: int = 16):
         super().__init__()
-        self.body = nn.Sequential(
+        # Optional series identity (DeepAR-style): a learned vector per series,
+        # concatenated to the flattened context.  Off (n_series = 0) by default.
+        self.emb = nn.Embedding(n_series, emb_dim) if n_series else None
+        extra = emb_dim if n_series else 0
+        self.body = nn.Sequential(       # Flatten kept: saved weights use these indices
             nn.Flatten(),
-            nn.Linear(seq_len * input_dim, d_model), nn.GELU(),
+            nn.Linear(seq_len * input_dim + extra, d_model), nn.GELU(),
             nn.Linear(d_model, d_model), nn.GELU(),
         )
         self.head = nn.Linear(d_model, horizon)
@@ -52,7 +57,13 @@ class MLPNet(nn.Module):
             self.future_head = None
 
     def forward(self, x: torch.Tensor,
-                future_cov: torch.Tensor | None = None) -> torch.Tensor:
+                future_cov: torch.Tensor | None = None,
+                series_idx: torch.Tensor | None = None) -> torch.Tensor:
+        x = x.flatten(1)
+        if self.emb is not None:
+            e = (self.emb(series_idx) if series_idx is not None
+                 else x.new_zeros(x.shape[0], self.emb.embedding_dim))
+            x = torch.cat([x, e], dim=-1)
         h = self.body(x)                 # (B, d_model)
         z = self.head(h)                 # (B, horizon)
         if self.future_head is not None and future_cov is not None:
@@ -77,5 +88,7 @@ class MLPGlobalModel(SSMGlobalBase):
         fc_dim = self.future_cov_dim if self.future_cov_enabled else 0
         logger.info(f"MLP: d_model={self.d_model}, input_dim={self.input_dim}, "
                     f"future_cov_dim={fc_dim}")
+        n_series = len(self.series_id_to_idx) if self.cond_series_emb else 0
         return MLPNet(self.input_dim, self.d_model, self.horizon,
-                      future_cov_dim=fc_dim)
+                      future_cov_dim=fc_dim, n_series=n_series,
+                      emb_dim=self.cond_emb_dim)

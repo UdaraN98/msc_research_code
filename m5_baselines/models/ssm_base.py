@@ -69,6 +69,41 @@ SSM_SAFE_FEATURE_COLS = (
 )
 
 
+class DeviceBatches:
+    """DataLoader(TensorDataset(*tensors), shuffle=True) with the tensors kept on `device`.
+
+    Yields the same batches in the same order as the DataLoader it replaces:
+    it consumes `generator` exactly as a DataLoader epoch does (one base-seed
+    draw, then RandomSampler's permutations), which tests/test_device_batches.py
+    checks over several epochs.  Only the assembly differs: the loader collates
+    256 Python-level samples per step on the CPU, which on a rented GPU took
+    longer than the training step itself (MLP on M5: 20 ms per batch on the
+    A40 pod's shared vCPUs).
+    """
+
+    def __init__(self, tensors, batch_size: int, generator: torch.Generator, device):
+        n = {len(t) for t in tensors}
+        if len(n) != 1:
+            raise ValueError(f'tensors differ in length: {sorted(n)}')
+        self.n, self.batch_size, self.generator = n.pop(), batch_size, generator
+        self.tensors = [t.to(device) for t in tensors]
+        self.device = device
+
+    def __len__(self) -> int:
+        return math.ceil(self.n / self.batch_size)
+
+    def __iter__(self):
+        # DataLoader iterator: _base_seed = empty(int64).random_(generator)
+        torch.empty((), dtype=torch.int64).random_(generator=self.generator)
+        # RandomSampler, num_samples == n: one permutation, then a second one
+        # drawn for the (empty) remainder once the first is used up.
+        perm = torch.randperm(self.n, generator=self.generator).to(self.device)
+        for a in range(0, self.n, self.batch_size):
+            idx = perm[a:a + self.batch_size]
+            yield [t[idx] for t in self.tensors]
+        torch.randperm(self.n, generator=self.generator)
+
+
 def set_seed(seed: int):
     """Seed Python, NumPy, and PyTorch (CPU + MPS/CUDA) for reproducibility."""
     random.seed(seed)
@@ -188,8 +223,9 @@ class SSMGlobalBase(BaseModel):
         self.future_cov_enabled = bool(fc_cfg.get('enabled', False))
         self.future_cov_ = None      # builder instance, built in fit()
         # Which calendar to build: 'm5_daily' (default; M5 daily, 15 dims),
-        # 'hourly' (hour-of-day + day-of-week, 31 dims) or 'daily' (day-of-week
-        # + month from the date alone, 9 dims).  The class also fixes
+        # 'hourly' (hour-of-day + day-of-week, 31 dims), 'daily' (day-of-week
+        # + month from the date alone, 9 dims) or 'weekday' (day-of-week only,
+        # 7 dims).  The class also fixes
         # the forecast-step spacing predict() lays the horizon out with.
         self.future_cov_builder = fc_cfg.get('builder', None) or 'm5_daily'
         self.future_cov_cls = get_builder(self.future_cov_builder)
@@ -215,8 +251,13 @@ class SSMGlobalBase(BaseModel):
         self.cond_film       = bool(cond_cfg.get('film_selectivity',  False))
         self.cond_hier_film  = bool(cond_cfg.get('hier_film',         False))
         self.cond_emb_dim    = int(cond_cfg.get('emb_dim', 16))
+        # series_embedding: a learned per-series vector fed to the MLP / LSTM
+        # input (DeepAR-style item identity; review of 19 Dec, concern 4).
+        # Uses the same series index as the Mamba conditioning above.
+        self.cond_series_emb = bool(cond_cfg.get('series_embedding', False))
         self.conditioning_enabled = (
             self.cond_per_series or self.cond_embedding or self.cond_film
+            or self.cond_series_emb
         )
         # Built during fit() when conditioning_enabled
         self.series_id_to_idx:   dict = {}
@@ -685,12 +726,15 @@ class SSMGlobalBase(BaseModel):
             tensors.append(series_idx)
         if has_fcov:
             tensors.append(future_cov)
-        dataset = TensorDataset(*tensors)
-
-        loader = DataLoader(
-            dataset, batch_size=self.batch_size,
-            shuffle=True, drop_last=False, generator=generator,
-        )
+        # CUDA only, so every Mac (MPS) result keeps its original code path; the
+        # batches are the same either way (see DeviceBatches).
+        if self.device.type == 'cuda':
+            loader = DeviceBatches(tensors, self.batch_size, generator, self.device)
+        else:
+            loader = DataLoader(
+                TensorDataset(*tensors), batch_size=self.batch_size,
+                shuffle=True, drop_last=False, generator=generator,
+            )
 
         if self.net is None:
             self.net = self._build_network().to(self.device)
@@ -820,6 +864,12 @@ class SSMGlobalBase(BaseModel):
 
         self.net.eval()
         rows = []
+        # Row positions per series, looked up once: a boolean scan of the whole
+        # history for each of ~3,000 series dominated prediction time.
+        hist_rows = (self.history_.groupby('id', observed=True).indices
+                     if self.input_mode == 'raw' else {})
+        test_rows = test_df.groupby('id', observed=True).indices
+        no_rows = np.empty(0, dtype=np.intp)
         for uid in series_ids:
             scale = self.scales_.get(uid, 1.0)
             # How many leading horizon slots are consumed by the phase trim.
@@ -828,7 +878,7 @@ class SSMGlobalBase(BaseModel):
 
             last_ctx_date = None
             if self.input_mode == 'raw':
-                _h = (self.history_[self.history_['id'] == uid]
+                _h = (self.history_.iloc[hist_rows.get(uid, no_rows)]
                       .sort_values('date'))
                 hist = _h['sales'].values.astype(np.float32)
                 hist_dates = _h['date'].values
@@ -915,7 +965,7 @@ class SSMGlobalBase(BaseModel):
                 forecast = np.exp(np.clip(pred_scaled, -30.0, 15.0)) * scale
             else:
                 forecast = np.clip(pred_scaled * scale, 0.0, None)
-            dates = sorted(test_df[test_df['id'] == uid]['date'].unique())
+            dates = sorted(test_df['date'].iloc[test_rows[uid]].unique())
             # Slot j predicts the day at (context_end + j).  A phase trim moves
             # context_end back by slot_offset days, so test day i is slot
             # (i + slot_offset) and the last slot_offset days fall off the end.

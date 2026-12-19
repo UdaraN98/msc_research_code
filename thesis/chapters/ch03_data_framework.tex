@@ -11,8 +11,9 @@ This chapter sets out the data, the evaluation design and the experimental
 harness shared by the remaining chapters. Three choices made here shape how
 every later result should be read:
 \begin{itemize}[noitemsep]
-  \item the study is confined to a single store;
-  \item design decisions are taken on earlier \emph{development} windows, and the final test window is held back;
+  \item the baselines and reconciliation study are confined to a single store
+        (the stride study later covers all ten);
+  \item the stride study is evaluated on two earlier windows, not on the window where its defect was found;
   \item significance is tested on the evaluation metric itself.
 \end{itemize}
 
@@ -27,8 +28,10 @@ sales of 3{,}049 products in ten Walmart stores across three US states, from
 29 January 2011 to 22 May 2016, together with daily prices, a calendar of
 events and the days on which SNAP food-assistance benefits were paid.
 
-This thesis uses a single store, \textbf{CA\_1}. The restriction is a deliberate
-consequence of the compute available. Every model was trained on one Apple-silicon
+The baselines, the reconciliation study and most of the stride study use a
+single store, \textbf{CA\_1}; the stride study's main cells were later repeated
+on all ten stores (Section~\ref{sec:stride-stores}). The restriction is a deliberate
+consequence of the compute available. The study was designed around one Apple-silicon
 laptop, where one Mamba training run takes 1.5 to 3.5 hours (Section~\ref{sec:harness}), and the
 designs in later chapters need dozens of runs. A single store still gives 3{,}049
 bottom-level item series and populates all twelve M5 hierarchy levels. Because
@@ -85,7 +88,7 @@ the forecast period is not leakage.
 
 For the stride study of Chapter~5 only, a second, non-hierarchical dataset with
 a different seasonal period is used. It is the UCI ElectricityLoadDiagrams
-data: 15-minute load of 370 Portuguese clients from 2011 to 2014, summed to
+data~\citep{trindade2015electricity}: 15-minute load of 370 Portuguese clients from 2011 to 2014, summed to
 hourly totals (period $P = 24$).
 
 Clients are kept if they are active from 1 January 2012 to 31 December 2014,
@@ -99,43 +102,52 @@ hour: a 24-way hour-of-day one-hot and a 7-way day-of-week one-hot.
 \section{Evaluation design}
 \label{sec:evaluation-design}
 
-\subsection{Rolling origins and a held-back final window}
+\subsection{Rolling origins}
 
 Early in this project every model was scored on a single 28-day window, the
 last one in the data. The weekly-phase defect of Chapter~5 was then discovered
 on that same window. Any design decision informed by that discovery has in
 effect been selected on the test set.
 
-To separate design from evaluation, the later experiments use three
-non-overlapping forecast origins (Table~\ref{tab:origins}). Two
-\emph{development} origins, O1 and O2, are used for every design decision. The
-final window, O3, is held back: the batch runner refuses to evaluate on it
-without an explicit override, so the stride study opens it once, after the
-design is frozen. Because O3 was already used before this design existed, it is
-a held-back window rather than a pristine one; the NN5 final origin is the only
-window in this thesis that no experiment has seen.
+To separate the finding from its evaluation, the stride study uses two earlier,
+non-overlapping forecast origins, O1 and O2 (Table~\ref{tab:origins},
+Figure~\ref{fig:origins}). Neither
+played any part in finding the defect, and every stride-study result is
+reported at both. The study does not use O3: the batch runner refuses to
+evaluate on it without an explicit override. There is no further held-out
+window. Some design choices in the stride study, such as the aligned control
+and the remedy cells, were added after seeing results at O1 and O2, so those
+two origins serve both to develop and to evaluate the study; this is listed
+among the limitations (Chapter~\ref{ch:discussion}).
 
 \begin{table}[H]
 \centering
-\small
+\footnotesize
 \begin{tabular}{llll}
 \toprule
 Origin & Training data ends & Validation window & Test window \\
 \midrule
-O1 (development) & 31 Jan 2016 & 1--28 Feb 2016  & 29 Feb -- 27 Mar 2016 \\
-O2 (development) & 28 Feb 2016 & 29 Feb -- 27 Mar 2016 & 28 Mar -- 24 Apr 2016 \\
-O3 (final; previously seen) & 27 Mar 2016 & 28 Mar -- 24 Apr 2016 & 25 Apr -- 22 May 2016 \\
+O1 & 31 Jan 2016 & 1--28 Feb 2016  & 29 Feb -- 27 Mar 2016 \\
+O2 & 28 Feb 2016 & 29 Feb -- 27 Mar 2016 & 28 Mar -- 24 Apr 2016 \\
+O3 (original test window) & 27 Mar 2016 & 28 Mar -- 24 Apr 2016 & 25 Apr -- 22 May 2016 \\
 \bottomrule
 \end{tabular}
 \caption{M5 rolling origins (days d\_1858--1885, d\_1886--1913 and
 d\_1914--1941). O3 is the M5 public-leaderboard (validation) window, not the
 private evaluation window d\_1942--1969, whose labels are not in the Kaggle
 release. It is the window used by the experiments of Chapters~4 and~6, which
-predate the rolling-origin design, so it is a previously seen window: it is
-held back from the stride-study design decisions, but it is not a pristine test
-set.}
+predate the rolling-origin design, and the window on which the phase defect was
+found. The stride study of Chapter~5 uses O1 and O2 only.}
 \label{tab:origins}
 \end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{figures/origins.pdf}
+\caption{The three evaluation windows on M5. Training data are cut off on the
+left.}
+\label{fig:origins}
+\end{figure}
 
 At each origin, training uses only data strictly before the validation window.
 For every origin, anything after the test window is removed: for an early origin
@@ -164,7 +176,8 @@ generalisation, and are not cited as such.
 
 \subsection{Seeds and training budget}
 
-Neural models are run with seeds 42, 1 and 7. Every sequence model in the
+Neural models are run with at least the three seeds 42, 1 and 7. The main cells
+of the stride study use five seeds on M5 and ten on NN5 (Chapter~5). Every sequence model in the
 stride study trains for a fixed 10 epochs. Early stopping was tried and
 rejected. With a patience of two epochs it fired only where the validation
 curve was noisy, which in practice meant the cells with a coprime stride. It
@@ -208,7 +221,7 @@ per-series RMSSEs. Once the scales and weights are computed from the training
 data, the score of any forecast can be recomputed exactly from its matrix of
 scaled squared errors. Two forecasts are compared through
 $\Delta = \text{WRMSSE}_1 - \text{WRMSSE}_2$. Its sampling distribution is
-obtained with a circular block bootstrap~\citep{kunsch1989jackknife} over the
+obtained with a circular block bootstrap~\citep{kunsch1989jackknife,politis1992circular} over the
 28 test days. Blocks of seven days preserve the weekly dependence, and 2{,}000
 resamples are drawn. The point estimate is therefore always the reported metric
 difference, and the 95\% percentile interval and two-sided $p$-value refer to
@@ -217,7 +230,7 @@ term of Chapter~5, are resampled the same way on shared blocks.
 
 \paragraph{Across origins and seeds.} Deltas from each (origin, seed) pair are
 pooled with an exact sign test and, when at least six pairs are available, a
-Wilcoxon signed-rank test. When several methods are compared against one
+Wilcoxon signed-rank test~\citep{wilcoxon1945individual}. When several methods are compared against one
 reference, $p$-values are adjusted with Holm's procedure~\citep{holm1979simple}.
 
 \paragraph{Why not Diebold--Mariano.} Earlier versions of this work used a
@@ -266,21 +279,24 @@ All four use the same training setup:
 \begin{itemize}[noitemsep]
   \item training windows slide over each series at a configurable stride;
   \item windows whose 28-day target is entirely zero are discarded;
-  \item AdamW with learning rate $10^{-3}$ and weight decay $10^{-4}$, under a cosine schedule;
+  \item AdamW~\citep{loshchilov2019decoupled} with learning rate $10^{-3}$ and weight decay $10^{-4}$, under a cosine schedule~\citep{loshchilov2017sgdr};
   \item batch size 256 and gradient-norm clipping at 1.
 \end{itemize}
 
 The Mamba configuration has 4 layers, model width 64, state size 16, expansion 2
 and a convolution width of 4. Mamba's selective scan is implemented in pure
-PyTorch, because the optimised CUDA kernels are unavailable on Apple silicon.
+PyTorch~\citep{paszke2019pytorch}, because the optimised CUDA kernels are unavailable on Apple silicon.
 
 \paragraph{Baselines.} LightGBM (one global model, Tweedie loss, the 48 features
 above), a clustered LSTM (one network per department), N-BEATS and
 exponential smoothing with MinTrace reconciliation. Their configuration and an
 audit that corrected two of them are given in Chapter~4.
 
-\paragraph{Hardware and cost.} All experiments run on one Apple-silicon laptop
-using the Metal (MPS) backend. On the full CA\_1 store, one 10-epoch Mamba run
+\paragraph{Hardware and cost.} Experiments on the original test window
+(Chapters~4 and~6) ran on one Apple-silicon laptop using the Metal (MPS) backend. The stride study of
+Chapter~5 ran partly on that laptop and partly on a rented NVIDIA A40; the
+agreement between the two is reported in Section~\ref{sec:stride-design}. On the
+laptop, with the full CA\_1 store, one 10-epoch Mamba run
 takes about 1.5 hours at stride~7 and 2 hours at stride~5. The MLP, LSTM and
 S4D models take minutes to tens of minutes.
 

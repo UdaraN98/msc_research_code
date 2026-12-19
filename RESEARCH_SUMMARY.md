@@ -429,10 +429,12 @@ manifests, loud failure on NaN, and a held-back final window. The test suite has
   Kaggle/Zenodo release. Check the MOFC site; if unavailable, report O3 as a
   previously seen window and rely on NN5's unseen final origin.
 - **Risks.**
-  - Partial aliasing on real data is not yet shown (electricity pending). On
-    daily data with P = 7 (prime), partial aliasing cannot occur.
-  - With n = 3 seeds, the minimum exact p is 0.05 (permutation) or 0.25
-    (two-sided sign test on seeds); more seeds are needed.
+  - Partial aliasing on real data is now shown on electricity (MLP and LSTM,
+    3 seeds): off-phase error grows with g, on-phase matches coprime. The
+    covariate sign there differs by family (MLP worse, LSTM better), so
+    "covariates worsen partial aliasing" is restricted to the MLP.
+  - M5 now has 5 seeds for Mamba/MLP/LSTM at stride 7 (perm. p = 0.004 for
+    the SD ratio in MLP/LSTM); S4D and some Mamba cells still have 3.
   - Seed dependence is not universal (NN5 fast families); the robust claims are
     the on-phase/off-phase contrast and "covariates never repair aliasing".
   - Saleem et al. list deep models as their future work. Our SSM and

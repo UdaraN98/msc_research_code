@@ -65,8 +65,15 @@ last target day are dropped.
     O1  test week Mon 1997-11-03  (actuals to Sat 1997-12-06)   development
     O2  test week Mon 1998-01-19  (actuals to Sat 1998-02-21)   development
     O3  test week Mon 1998-02-23  (actuals to Sat 1998-03-28)   final, sealed
+    O4  test week Mon 1997-09-29  (actuals to Sat 1997-11-01)   additional
+    O5  test week Mon 1997-07-14  (actuals to Sat 1997-08-16)   additional
 
-Why these weeks: none of the three 34-day target windows overlap (the
+O4 and O5 were added on 17 Dec (external review) by the rule used for the
+others, going backwards: O4 is the latest Monday whose window ends before O1's
+starts; O5 is the latest Monday whose window ends a clear week before the 25
+August bank holiday (the windows in between contain it).
+
+Why these weeks: none of the 34-day target windows overlap (the
 origins are independent tests, as M5's are) and none touches a UK bank
 holiday or the days around one, where the weekly shape breaks: withdrawals
 spike on days that are usually quiet (Mon-Tue 22-23 Dec 1997 at 1.9-2.3x the
@@ -85,7 +92,8 @@ O2's val window (1997-12-22..1998-01-18) does contain Christmas: val is only
 the held-out loss curve (no early stopping), so this changes no forecast.
 
 Training data per origin: O1 1996-03-18..1997-10-05 (567 days), O2
-..1997-12-21 (644 days), O3 ..1998-01-25 (679 days).  Each origin is an
+..1997-12-21 (644 days), O3 ..1998-01-25 (679 days), O4 ..1997-08-31 (532
+days), O5 ..1997-06-15 (455 days).  Each origin is an
 expanding-window split: a later origin's training set includes an earlier
 origin's test window.  That leaks nothing: no origin ever trains on data at
 or after its own val start, and inference contexts only see days before their
@@ -127,7 +135,8 @@ N_ISSUE_DAYS = PERIOD    # one forecast from every day of the test week
 SERIES_SEED = 19960318   # fixed DATA seed for --n-series draws (smoke tests)
 DEFAULT_N_SERIES = 0     # 0 = all 111
 # Rolling origins: first issue day (a Monday) per origin.  See the module doc.
-ORIGIN_TEST_DAYS = {'O1': '1997-11-03', 'O2': '1998-01-19', 'O3': '1998-02-23'}
+ORIGIN_TEST_DAYS = {'O1': '1997-11-03', 'O2': '1998-01-19', 'O3': '1998-02-23',
+                    'O4': '1997-09-29', 'O5': '1997-07-14'}
 assert set(ORIGIN_TEST_DAYS) == set(ORIGINS)   # same names as the M5 origins (CLI choices)
 
 _SERIES_RE = re.compile(r'^T\d{1,4}$')

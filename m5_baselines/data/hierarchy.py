@@ -1,5 +1,6 @@
 import os
 import json
+import re
 import logging
 import pandas as pd
 import numpy as np
@@ -22,6 +23,16 @@ M5_LEVELS = [
     ['item_id', 'state_id'],     # Level 11: Item-State
     ['item_id', 'store_id']      # Level 12: Item-Store (Bottom level)
 ]
+
+STORES_DIR = 'data/processed/stores'
+
+
+def store_processed_dir(store: str) -> str:
+    """Processed-data directory of one non-default M5 store."""
+    if not re.fullmatch(r'(CA|TX|WI)_[1-4]', store):
+        raise ValueError(f'not an M5 store id: {store!r}')
+    return f'{STORES_DIR}/{store}'
+
 
 def prepare_hierarchy(raw_dir: str, processed_dir: str, stores: list):
     """

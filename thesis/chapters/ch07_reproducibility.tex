@@ -147,9 +147,9 @@ curve fired only in some experimental cells. In a comparison between cells,
 that turned a training-length difference into an apparent treatment effect.
 One cell's score moved from 0.827 to 0.570 when early stopping was removed.
 
-\paragraph{One window, selected on.} The phase defect was found on the final
-test window, which is why later work moved design decisions to earlier
-development windows (Section~\ref{sec:evaluation-design}).
+\paragraph{One window, selected on.} The phase defect was found on the test
+window O3, which is why the stride study is evaluated at two earlier origins
+instead (Section~\ref{sec:evaluation-design}).
 
 % ─────────────────────────────────────────────────────────────────────────────
 \section{Failures of the batch infrastructure}
@@ -196,7 +196,7 @@ Forecasts for the wrong window & Every model forecasts from the end of the valid
 Test blind to the metric & Bootstrap of the exact WRMSSE difference \\
 Validation not held out & Training windows and scaling stop before validation; validation sees the same inputs as training \\
 Early-stopping confound & Fixed training budget for comparisons between cells \\
-Selection on the test window & Development origins; a sealed final origin \\
+Selection on the test window & Stride study evaluated at two earlier origins, not the window where the defect was found \\
 Editing a running script & Runner re-executes from the frozen checkout and is parsed in full before running \\
 Dirty-tree manifests & Batch outputs git-ignored; the runner refuses to start from a modified tree \\
 \bottomrule

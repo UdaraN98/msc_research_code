@@ -6,6 +6,37 @@ No code changes are needed. The code already supports CUDA:
 
 Everything below uses `scripts/cloud/`.
 
+## Mac + pod together (reviewer experiments, from 17 Dec)
+
+Both machines work through one list of 3,600 runs (`scripts/fleet.py`): the Mac from
+the top, the pod from the bottom. Mamba runs go to the pod only. Predictions and
+test: `artifacts/stride_study/PRESPEC_REVIEW_EXPERIMENTS.md`.
+
+1. Start the pod, copy its "SSH over exposed TCP" address into `Host runpod` in
+   `~/.ssh/config` (HostName and Port).
+2. Mac: `scripts/cloud/sync_up.sh runpod <PORT>` (the `runpod` name picks up the key)
+3. Mac: `scripts/cloud/fleet_sync.sh runpod 60 once` (sends the job list)
+4. Pod: `cd /workspace/Research_implementations && bash scripts/cloud/bootstrap.sh`,
+   then `tmux new -s fleet 'bash scripts/cloud/fleet_pod.sh 6 2'`
+5. Mac, left running: `nohup scripts/cloud/fleet_sync.sh > artifacts/review_runs/sync.out 2>&1 &`
+
+| Task | Command |
+|---|---|
+| Progress | `uv run python scripts/fleet.py status` |
+| Start the Mac worker | `nohup caffeinate -i .venv/bin/python scripts/fleet.py work --host mac --workers 4 > artifacts/review_runs/mac.out 2>&1 &` |
+| Pause a machine after its current runs | `touch artifacts/review_runs/STOP_mac` (or `STOP_pod`, on the pod); start the worker again to resume |
+| Results so far | `uv run python scripts/confirmatory_check.py --root artifacts/review_runs/runs --root artifacts/stride --root artifacts/stride_cuda` |
+
+Before stopping the pod, run step 3 once more and check `status`.
+
+**Mac switched off (since 17 Dec):** stop the Mac worker (`STOP_mac`), run step 3, then on
+the pod `tmux new -d -s solo 'bash scripts/cloud/fleet_pod_solo.sh 2>&1 | tee -a logs/fleet_pod_solo.out'`.
+It finishes the untouched-window runs first and adds Mamba workers once the fast runs are
+done. Results then exist **only on the pod**, whose disk is erased when it stops: run
+step 3 as soon as the Mac is back on.
+
+The sections below describe the earlier, pod-only queue.
+
 ## 1. Create the pod (once, in the RunPod web console)
 - **GPU:** 1 × RTX 4090 (24 GB), Community Cloud. It costs about $0.35–0.70/hr.
 - **Template:** any "RunPod PyTorch" template. We install our own Python 3.13 and torch with `uv`, so the template's versions don't matter.

@@ -20,7 +20,7 @@ git config --global --add safe.directory "$PWD"
 git status --short | head -5; echo "HEAD $(git rev-parse --short HEAD)"
 .venv/bin/python -m pytest tests -q -x 2>&1 | tail -2
 # short smoke run on CUDA, outside every study root
-M5_DEVICE=cuda .venv/bin/python scripts/train_stage1.py --model mlp_global \
+OMP_NUM_THREADS=4 M5_DEVICE=cuda .venv/bin/python scripts/train_stage1.py --model mlp_global \
   --config configs/stride_s5_cov.yaml --origin O1 --seed 42 \
   --artifacts-dir /tmp/smoke_mlp 2>&1 | grep -E "WRMSSE|PHASE|Error|Traceback" || true
 echo "BOOTSTRAP OK — now: tmux new -s queue 'bash scripts/cloud/queue.sh'"

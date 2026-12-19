@@ -7,9 +7,9 @@
 set -euo pipefail
 TARGET=${1:?usage: sync_up.sh root@IP PORT}; PORT=${2:?port}
 cd "$(dirname "$0")/../.."
-rsync -az --info=progress2 -e "ssh -p ${PORT}" \
+rsync -az --stats -e "ssh -p ${PORT}" \
   --exclude '.venv/' --exclude '.worktrees/' --exclude '__pycache__/' \
-  --exclude '.pytest_cache/' --exclude 'artifacts/' --exclude '*.pt' \
+  --exclude 'data/processed/stores' --exclude '.pytest_cache/' --exclude 'artifacts/' --exclude '*.pt' \
   --exclude 'data/raw/m5-forecasting-accuracy.zip' \
   ./ "${TARGET}:/workspace/Research_implementations/"
 echo "synced to ${TARGET}:/workspace/Research_implementations"

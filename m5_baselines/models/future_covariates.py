@@ -18,10 +18,12 @@ step at the head rather than per context step at the encoder.  The network
 no longer has to infer the weekday from position, which makes it robust to
 any context alignment and lets STRIDE be chosen freely.
 
-Three builders share one interface (rows_for / extend / merge / M / dates),
+Four builders share one interface (rows_for / extend / merge / M / dates),
 selected by config `future_covariates.builder` (see COVARIATE_BUILDERS):
-`m5_daily` (the default, below), `hourly` (electricity) and `daily` (NN5:
-day-of-week + month from the date alone), both at the end of the module.
+`m5_daily` (the default, below), `hourly` (electricity), `daily` (NN5:
+day-of-week + month from the date alone) and `weekday` (day-of-week only: the
+M5 ablation that separates the weekday columns from the other calendar ones),
+the last three at the end of the module.
 
 Layout (FUTURE_COV_DIM = 15)
 ----------------------------
@@ -267,12 +269,30 @@ class DailyCovariates(FutureCovariates):
         return _build_daily_matrix(u)
 
 
+WEEKDAY_COV_DIM = 7
+
+
+class WeekdayCovariates(DailyCovariates):
+    """Day-of-week one-hot only (Monday = 0): DailyCovariates without the month.
+
+    With it the covariate design is exactly the seasonal dummy block, so any
+    off-phase damage cannot come from events, SNAP or the annual terms.
+    """
+
+    dim = WEEKDAY_COV_DIM
+
+    @staticmethod
+    def _build(u: pd.DataFrame) -> np.ndarray:
+        return _build_daily_matrix(u)[:, :WEEKDAY_COV_DIM]
+
+
 # config future_covariates.builder -> class.  'm5_daily' is the default, so a
 # config without the key builds exactly what it always did.
 COVARIATE_BUILDERS = {
     'm5_daily': FutureCovariates,
     'hourly': HourlyCovariates,
     'daily': DailyCovariates,
+    'weekday': WeekdayCovariates,
 }
 DEFAULT_BUILDER = 'm5_daily'
 

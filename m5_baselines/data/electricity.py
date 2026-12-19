@@ -64,6 +64,8 @@ stopping / scales); only inference is repeated per issue hour.
     O1  test day Tue 2014-11-18  (actuals to Wed 11-19 22:00)   development
     O2  test day Tue 2014-11-25  (actuals to Wed 11-26 22:00)   development
     O3  test day Tue 2014-12-02  (actuals to Wed 12-03 22:00)   final, sealed
+    O4  test day Tue 2014-11-11  (actuals to Wed 11-12 22:00)   additional
+    O5  test day Tue 2014-11-04  (actuals to Wed 11-05 22:00)   additional
 
 Why these days: one week apart and on the same weekday, so the three origins
 differ by season drift only, not by weekday mix; all in the ordinary
@@ -115,7 +117,8 @@ CLIENT_SEED = 20112014   # fixed DATA seed: which clients, not training randomne
 DEFAULT_N_CLIENTS = 100
 # Rolling origins: test day per origin (issue hours 00:00..23:00 of that day).
 # See the module docstring for the choice and the holiday check.
-ORIGIN_TEST_DAYS = {'O1': '2014-11-18', 'O2': '2014-11-25', 'O3': '2014-12-02'}
+ORIGIN_TEST_DAYS = {'O1': '2014-11-18', 'O2': '2014-11-25', 'O3': '2014-12-02',
+                    'O4': '2014-11-11', 'O5': '2014-11-04'}
 N_ISSUE_HOURS = PERIOD   # one forecast from every hour of the test day
 assert set(ORIGIN_TEST_DAYS) == set(ORIGINS)   # same names as the M5 origins (CLI choices)
 

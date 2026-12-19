@@ -97,19 +97,19 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` to do
   - Cor. 1: off-phase forecasts depend on unconstrained constants.
 
   NB: the theory explains why the sign of the covariate effect is not fixed by data, not why it is negative. The mechanism analysis must supply that.
-- [ ] **5 seeds on the headline M5 cells** (add seeds 3 and 11). GPU, after the queue below.
+- [x] **5 seeds on the headline M5 cells** (add seeds 3 and 11).
 
 ### GPU queue (sequential; reordered after the 8 Dec review, see `REVIEW_RESPONSE.md`)
 1. [x] Batch A (complete, 8 Dec 22:58).
-2. [ ] Fast families (MLP, LSTM, S4D), M5 and NN5:
+2. [x] Fast families (MLP, LSTM, S4D), M5 and NN5:
    - phase-aligned control `s7a_{cov,nocov}` (`train.grid_anchor: end`);
    - count- and step-matched `s5_cov_cm`, `s7_cov_cm`, `s5_nocov_cm`;
    - stride 1 `s1_{cov,nocov}`;
    - plus the M5 2×2 + s8 for these families.
-3. [ ] More seeds on the headline cells: fast families to 10 seeds; Mamba to 5 (add 3, 11).
-4. [ ] Electricity all-hour evaluation (the only real-data partial-aliasing test). If it slips, restrict partial-aliasing claims to synthetic data.
-5. [ ] Remaining remedy cells (random offset, uniform).
-6. [ ] **Freeze, then open the held-back window** (headline cells + baselines).
+3. [x] More seeds on the headline cells: fast families to 10 seeds; Mamba to 5 (add 3, 11).
+4. [x] Electricity all-hour evaluation (the only real-data partial-aliasing test). If it slips, restrict partial-aliasing claims to synthetic data.
+5. [x] Remaining remedy cells (random offset, uniform). All families done 10 Dec.
+6. [—] ~~Freeze, then open the held-back window~~. **Dropped 10 Dec (user decision):** the stride study reports O1/O2 only; the limitation is stated in the paper and thesis Ch. 3/8.
 7. [ ] PatchTST only if time remains.
 
 ### New code / analysis from the review
@@ -117,22 +117,24 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` to do
 - [x] `scripts/covariate_dispersion.py`: seed-level dispersion, SD ratio, permutation test.
 - [x] `train.grid_anchor: end` + `s7a` configs + tests; `stride_s5_nocov_cm`.
 - [x] `best_shift_mod7` in the run summary (shifts wrap mod 7).
-- [ ] **Phase-stratified detection test** (`predict_at` from P consecutive issue days, permutation null over residues), calibrated for size/power on synthetic data; audit N-BEATS and the clustered LSTM with it.
+- [x] **Phase-stratified detection test** (merged 8f874a1; `artifacts/detection/`). Within-model test over-rejects (coprime models are slightly phase-dependent); control-calibrated test: size 0.03–0.07, power 1.00 for all g > 1 (P = 7, 12, 24). NN5: known-set contrast bound ≥ 0.44 aliased vs ≤ 0.01 coprime; blind coset scan finds the trained weekday in every aliased cell. Was: (`predict_at` from P consecutive issue days, permutation null over residues), calibrated for size/power on synthetic data; audit N-BEATS and the clustered LSTM with it.
 - [ ] Optional ablation: zero-init the per-slot biases; does the M5 seed dependence shrink?
-- [ ] Look for M5 d_1942–1969 labels (MOFC site); otherwise report O3 as previously seen.
-- [ ] `refs.bib`: connectedness (Bose; Searle 1987; Weeks & Williams 1964; AKM 1999), verified.
+- [—] ~~Look for M5 d_1942–1969 labels~~ (no held-back window any more).
+- [x] `refs.bib`: connectedness (Weeks & Williams 1964, DOI checked; Searle 1987; AKM 1999; Abowd et al. 2002). Cited after Prop. 2 in the paper and Ch. 5.
 
 ### Writing
 - [x] Thesis Ch. 2 (background), Ch. 3 (framework), Ch. 4 (baselines and SSMs), Ch. 6 (reconciliation), Ch. 7 (reproducibility).
 - [x] Thesis Ch. 4: corrected LSTM numbers and the dev-origin comparison table. Mamba and LightGBM trade places across O1/O2, so the claim is parity.
-- [~] Thesis Ch. 5 (stride aliasing): drafted with provisional numbers; electricity/remedies/families/O3 to add after the freeze.
-- [ ] Thesis Ch. 1, 8, 9: after the freeze.
+- [~] Thesis Ch. 5 (stride aliasing): all results in, including electricity, remedies, families, library table and prevalence.
+- [x] Thesis Ch. 1, 8, 9: drafted 10 Dec. Only `\todo` left: publication details in Ch. 1.
 - [x] Paper outline (`paper/OUTLINE.md`).
 - [~] Paper LaTeX draft (`paper/main.tex`):
   - [x] abstract (provisional), §3 theory, §4 design;
-  - [ ] results sections as batches land.
-- [ ] References to complete: Saleem et al. (co-authors), S-Mamba (authors).
-- [ ] First Overleaf compile of the thesis.
+  - [x] results sections (development origins);
+  - [x] introduction narrative, related work (§2), library-defaults table, anchoring and prevalence (§6), mechanism paragraph updated with seed 7 (10 Dec);
+  - [x] no O3 section (held-back window dropped).
+- [ ] References: check the remaining entries against the published record before submission. Only those listed in the comment in `thesis/refs.bib` were looked up (10-11 Dec); an earlier note here that all were verified was wrong. Done: methods/tools cited (AdamW, cosine schedule, PyTorch, Wilcoxon, circular bootstrap, permutation test, GEFCom2012, datasets). The paper has its own `paper/refs.bib`, generated from `thesis/refs.bib` by `scripts/paper_bib.py` (test: `tests/test_paper_bib.py`).
+- [ ] First Overleaf compile of the thesis and the paper (no local TeX on the Mac). The thesis now defines `\todo`.
 
 ### Housekeeping
 - [ ] Re-run the aggregators after each batch, and commit the tables.
@@ -218,8 +220,46 @@ To do:
   - SD ratios are 13.8 / 16.4 (perm. p = 0.005); sign flips in both.
   - So the effect is **dataset-dependent (M5 yes, all 3 families; NN5 no), not family-dependent.**
 
+## 2e. Interim cloud results (9 Dec, 11:00; pooled Mac + CUDA, devices verified identical)
+
+- **Electricity, MLP: partial aliasing on real data, confirmed.** Mean RMSSE over all 24 issue hours:
+  - g = 1 (s23, s25): 0.66
+  - g = 8: 0.665 / 0.709 (no-cov / cov)
+  - g = 12: 0.731 / 0.782
+  - g = 24: 0.941 / 0.978
+  - Trained issue hours stay at 0.61–0.66 for every g (on-phase is fine); untrained hours degrade with g.
+  - Covariates make every aliased cell worse (+0.04 to +0.05) and do nothing at g = 1. **Superseded (see 2f):** the LSTM shows the opposite sign at g = 12, 24, so "covariates make partial aliasing worse" is MLP-specific.
+- **NN5, 10 seeds:** covariate effect at s7 ≈ 0 with SD ≈ 0.012 in all families. No seed dependence on NN5, confirmed.
+- **M5 seed dependence:** MLP (4 seeds) SD ratio 13.7, p = 0.001; LSTM 16.4, p = 0.005; Mamba 11.8.
+- **New Mamba seeds 3 and 11:** s7_nocov 1.405 / 1.372 (same failure).
+- **S4D on M5 without covariates** stays a day off-phase even at coprime stride 8 (shift −1, WRMSSE ≈ 1.04). Coprime is necessary but not sufficient for S4D without covariates.
+
+## 2f. Paper and thesis updated (9 Dec, afternoon; pooled Mac + CUDA, 28 duplicate runs agree to ≤ 2e-4)
+
+- **M5, four families** (paper `tab:m5-families`, `tab:m5-dispersion`; thesis `tab:stride-families`, `tab:stride-dispersion`).
+  - The training-time aligned control (s7a) is the best no-cov cell in every family (0.58–0.62, better than stride 1) and ties coprime with covariates (0.56–0.59).
+  - Across-seed SD of the s7 covariate effect is 0.16–0.28 vs 0.007–0.016 at s5 (ratios 14–27; perm. p = 0.004 for MLP/LSTM). Aligned: 0.006–0.018.
+  - Covariates hurt 13/18 seeds at s7 (sign p = 0.10): no consistent direction.
+  - S4D caveat: weak without covariates at every coprime stride (0.82–1.03); written up.
+- **Electricity, MLP and LSTM, 3 seeds × 2 origins** (paper §5.6 `tab:elec`; thesis `tab:stride-elec`).
+  - On trained hours, aliased ≤ coprime on the same hours at every g.
+  - Off-phase error grows with g (LSTM 0.745 / 0.999 / 1.195 at g = 8/12/24 vs 0.72).
+  - The covariate sign under aliasing is family-dependent: MLP +0.04–0.05, LSTM −0.06–0.07 at g ≥ 12. On-phase ≈ 0 (SD ≤ 0.005).
+- **NN5, 10 seeds:** tables updated. The off-phase covariate SD is 0.009–0.013, the same order as coprime (ratios 0.3–2.2). "Ratio below 1" is no longer stated.
+- **Still to fold in:** Mamba seeds 3/11 at s5 and aligned O2, S4D seeds 3/11, electricity S4D (1 seed so far) and Mamba, remedies.
+
+## 2g. Final development numbers in paper + thesis (10 Dec, morning)
+
+- **M5, all four families: 5 seeds × 2 origins** on the 2×2 + aligned cells. Mamba is complete (60 runs).
+  - Dispersion: SD ratio s7 vs s5 is 6.9 / 22.6 / 17.8 / 7.4 (Mamba / MLP / LSTM / S4D), p = 0.004 each; O1–O2 r = 0.97–0.99.
+  - Covariates hurt 14/20 seeds (p = 0.12).
+  - Aligned effect −0.015 to −0.025, SD ≤ 0.019. Mamba aligned O1–O2 r = 0.02.
+- **Remedies (new claim):** a random per-series offset at stride 7 = stride 5 (MLP 0.767 / 0.575; LSTM 0.753 / 0.569); uniform windows the same. S4D (3 seeds × 2 origins, A40, 10 Dec): random offset 1.008 / 0.595, uniform 1.011 / 0.616, vs S4D stride 5 on the same seeds 0.980 / 0.595. No run has the −2 rotation; 6/12 no-cov runs are ±1 day off (S4D's own weakness: stride 5 4/10, stride 8 5/6); all cov runs shift 0. **All planned development runs are complete.**
+- **Electricity, four families:** on-phase ≤ coprime everywhere; off-phase grows with g. The covariate sign is set by family (MLP +, LSTM −) or by seed (S4D, Mamba: SD ratio 8.1).
+- **Lesson:** the pod runner reuses only same-SHA summaries, so Mac uploads at a newer SHA were re-run. Device-equivalence is confirmed on 30 duplicate runs (≤ 2.2e-4).
+
 ## 3. Risks
 
-- **Partial aliasing on real data** (covariates harmful when 1 < g < P) is shown only synthetically. The electricity smoke run hinted that covariates *hold* the phase at stride 8. This is the main risk to F4.
-- **Scope.** The GPU queue above is ≈ 4–5 days of continuous compute. Items 6–7 may slip past the 13 Dec freeze into the pre-submission phase (Jan–Feb 2027).
+- **Partial aliasing on real data:** now shown on electricity (MLP, LSTM). F4 ("covariates make partial aliasing worse") holds for the MLP and the synthetic MLP only. The robust claim is that the off-phase covariate effect is unidentified (sign varies by seed on M5, by family on electricity).
+- **Scope.** The GPU queue above is ≈ 4–5 days of continuous compute. Item 6 (O3) was dropped on 10 Dec; item 7 (PatchTST) is not run.
 - **Novelty.** Same-group follow-up work by Saleem et al. (they list LSTM/TCN/Transformer as future work) could pre-empt the deep-model angle. The SSM/M5 and covariate angles are safer.
