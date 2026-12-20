@@ -1,0 +1,11 @@
+{
+  "title": "Code for: Calendar Covariates Cannot Repair Stride Aliasing",
+  "upload_type": "software",
+  "description": "Training, evaluation and analysis code for the paper 'Calendar Covariates Cannot Repair Stride Aliasing: Unidentified Effects, Positional Shortcuts and Off-Phase Failure in Direct Multi-Step Forecasting'. See README.md for the run order.",
+  "creators": [
+    {"name": "[AUTHOR: author list]"}
+  ],
+  "license": "[AUTHOR: licence identifier, e.g. MIT]",
+  "keywords": ["forecasting", "stride aliasing", "calendar covariates", "identifiability", "M5"],
+  "version": "v1.0.0-paper"
+}

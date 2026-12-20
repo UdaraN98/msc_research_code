@@ -65,8 +65,10 @@ Section~\ref{sec:rqs}:
         the effects of calendar covariates in a direct multi-step forecaster are
         not identified by the training data, so a forecast from an untrained
         phase depends on free constants that the data never set, and a forecast
-        from a trained phase does not. Removing that free component from 672
-        trained models confirms it. Without covariates, the training data cannot
+        from a trained phase does not. Setting that free component to zero in 671
+        trained models, which by construction leaves every training forecast
+        unchanged, moves off-phase errors substantially and is consistent with
+        this; it explains most of the seed dependence only for the MLP. Without covariates, the training data cannot
         distinguish a forecaster that reads the seasonal phase from one that
         memorises the season by output position, and the trained networks take
         the second, rotating the season by a computable offset.

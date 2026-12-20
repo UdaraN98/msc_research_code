@@ -1,0 +1,1010 @@
+% Secondary paper draft: state space models vs LightGBM on a hierarchical
+% retail store, and hierarchical reconciliation.
+% Companion to paper/main.tex (stride aliasing), which it cites but does not
+% repeat. Every number is traced to a file in paper_secondary/NOTES.md.
+% Status (20 Dec 2026): first complete draft. No new training was run for it;
+% paper_secondary/analysis/*.py rescore saved forecasts only.
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{array}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{enumitem}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black]{hyperref}
+\usepackage{xcolor}
+
+\newcommand{\authornote}[1]{\textcolor{red}{[AUTHOR: #1]}}
+\newcommand{\code}[1]{\texttt{#1}}
+% The companion paper has no bibliography entry yet (it is unpublished).
+\newcommand{\companionref}{\authornote{cite companion}}
+\newcommand{\companion}{the companion paper~\companionref}
+\newcommand{\Companion}{The companion paper~\companionref}
+
+\title{Parity, Not Superiority: State Space Models, LightGBM and
+Hierarchical Reconciliation on One M5 Store}
+\author{\authornote{author list and affiliations}}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We ask whether deep state space models can match a LightGBM model of the kind
+that won the M5 competition on hierarchical retail demand, and whether
+hierarchical reconciliation improves them. The study uses one M5 store, CA\_1:
+3{,}049 items whose twelve hierarchy levels collapse to four distinct levels
+with only eleven distinct aggregate series. Mamba and S4D read raw sales and
+fifteen calendar covariates. They share one direct multi-step framework with an
+LSTM and an MLP, and are compared with LightGBM on 48 engineered features,
+exponential smoothing with MinTrace, a clustered LSTM and N-BEATS. On two
+development windows, with three seeds each, Mamba is ahead of LightGBM on the
+first window and significantly behind on the second. Pooled over the six pairs
+the mean difference is $+0.009$ WRMSSE (sign test $p = 1.0$). S4D is slightly
+further behind ($+0.033$). Both state space models are significantly more
+accurate than the clustered LSTM and N-BEATS in every pair, and tie with
+exponential smoothing. The LSTM and MLP in the same framework do as well as
+Mamba, so the result reflects the training design more than the architecture.
+On the M5 public-leaderboard window, Mamba scores $0.491 \pm 0.004$ against
+LightGBM's $0.495$, and no seed differs significantly ($p \ge 0.88$). We read this as parity, not
+superiority. On that window only, reconciliation does not help: no post-hoc
+method beats bottom-up, and all seven trainable reconciliation losses are
+significantly worse under an exact bootstrap of the metric. An earlier apparent
+30\% gain from trainable reconciliation arose because the losses compensated for
+a defect in the base model. We also report the silent failures that changed our
+conclusions and the safeguards we adopted.
+\end{abstract}
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Introduction}
+\label{sec:intro}
+
+Global gradient-boosted trees dominated the M5 forecasting
+competition~\citep{makridakis2022m5}. The winning entry combined LightGBM
+models~\citep{ke2017lightgbm} trained across many series on engineered features.
+Deep sequence models competed mainly when they, too, were given many features.
+Over the same period, structured and selective state space models
+(SSMs)~\citep{gu2022efficiently,gu2022s4d,gu2023mamba} have become strong
+sequence models. Their forecasting evaluations, however, concentrate on the
+long-horizon benchmarks of electricity, traffic and
+weather~\citep{zhang2023spacetime,wang2025smamba,liang2024bimamba,bhethanabhotla2024mamba4cast}.
+We did not find an SSM evaluated on M5 or compared with
+LightGBM~\authornote{the literature check behind this sentence is from
+mid-2026; repeat it before submission}.
+
+Retail data are also hierarchical. Stock is ordered per item, while budgets are
+set per department, category and store. Reconciliation methods turn forecasts
+for every node into coherent
+ones~\citep{hyndman2011optimal,wickramasuriya2019optimal,panagiotelis2021forecast},
+and recent work learns coherence during
+training~\citep{rangapuram2021end,han2021simultaneously}. Whether either kind
+helps a strong deep bottom-level forecaster is an empirical question.
+
+This paper reports the original scope of a research project: a benchmark of
+SSMs against LightGBM on a hierarchical retail store, with reconciliation. It
+is the second of two papers from the project. During the benchmark we found
+that our SSMs had been trained with windows whose stride equalled the weekly
+period, so that they learned the weekday from output position and forecast the
+weekly pattern two days out of phase. That failure, and why calendar covariates
+do not repair it, is the subject of \companion\authornote{every ``cite
+companion'' marks a citation of the companion paper, ``Calendar Covariates Cannot
+Repair Stride Aliasing'', which has no bibliography entry yet; add one once a
+preprint or DOI exists}. Here we use the corrected
+training design throughout and cite the companion for the mechanism. We do not
+re-present its results.
+
+We address two questions on one M5 store:
+\begin{enumerate}[label=\textbf{Q\arabic*.},leftmargin=*,noitemsep]
+  \item Can Mamba and S4D, given raw sales and calendar covariates, match
+        LightGBM and other established forecasters?
+  \item Does reconciliation, post-hoc or trainable, improve such a model on this
+        hierarchy?
+\end{enumerate}
+
+\paragraph{Contributions.}
+\begin{enumerate}[noitemsep]
+  \item \textbf{A benchmark with paired, exact-metric tests.} Mamba and S4D,
+        together with an LSTM and an MLP in the same direct multi-step framework,
+        are compared with LightGBM, exponential smoothing with MinTrace
+        (ETS+MinT), a clustered LSTM and N-BEATS. The comparison covers two
+        development windows with three seeds, and the M5 public-leaderboard
+        window. The answer to Q1 is parity on average. Mamba and LightGBM trade
+        places between windows, and the four neural families are close to each
+        other.
+  \item \textbf{A negative reconciliation result, with its limits.} With a
+        correctly specified Mamba backbone, no post-hoc method improves on
+        bottom-up summation and all seven trainable losses are significantly
+        worse. A test on bottom-level errors alone reverses the verdict for four
+        of the methods. The single-store hierarchy, with eleven distinct
+        aggregates, is the most likely reason, and we cannot separate it from
+        the method.
+  \item \textbf{A cautionary case.} The same trainable losses cut WRMSSE by half
+        on a phase-defective backbone. A reconciliation benefit measured on a
+        defective base model can be measuring the defect.
+  \item \textbf{A record of silent failures.} A results table assembled from
+        several code states, a variant changed by 17\% by shared process state,
+        a seed-instability pattern produced by the harness, and three broken
+        baselines. None raised an error. We give the safeguards that now prevent
+        or expose each.
+\end{enumerate}
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Related work}
+\label{sec:related}
+
+\paragraph{M5 and gradient boosting.} The M5 competition scored forecasts of
+42{,}840 hierarchical series derived from daily sales of 3{,}049 products in ten
+stores, with a weighted, scaled error averaged over twelve
+levels~\citep{makridakis2022m5}. LightGBM~\citep{ke2017lightgbm} with
+engineered lag, rolling and price features was the dominant approach. Our
+LightGBM baseline uses hyperparameters from the leading solutions.
+
+\paragraph{Hierarchical reconciliation.} Bottom-up forecasting sums the
+bottom-level forecasts. Optimal combination~\citep{hyndman2011optimal} and its
+trace-minimising generalisation MinT~\citep{wickramasuriya2019optimal} instead
+forecast every node and project onto the coherent subspace, using an estimate of
+the base-forecast error covariance. A shrinkage estimator makes the full
+covariance usable~\citep{schafer2005shrinkage}. Panagiotelis et
+al.~\citep{panagiotelis2021forecast} give a geometric account of when projection
+helps. End-to-end methods train deep models to produce coherent
+forecasts~\citep{rangapuram2021end,han2021simultaneously}. Our trainable losses
+are in this spirit but are simpler: a pretrained backbone is fine-tuned with a
+loss on the aggregated forecast.
+
+\paragraph{State space models for forecasting.} S4~\citep{gu2022efficiently}
+and its diagonal variant S4D~\citep{gu2022s4d} are linear time-invariant layers
+computed as long convolutions. Mamba~\citep{gu2023mamba} makes the state space
+parameters depend on the input, which requires a scan. Forecasting variants
+include SpaceTime~\citep{zhang2023spacetime}, S-Mamba~\citep{wang2025smamba},
+Bi-Mamba+~\citep{liang2024bimamba} and Mamba4Cast~\citep{bhethanabhotla2024mamba4cast}.
+Global models trained on windows across many series are the common
+setting~\citep{montero2021principles}.
+
+\paragraph{Window sampling.} Saleem et al.~\citep{saleem2026phase} showed that a
+training stride sharing a factor with the seasonal period covers only part of the
+seasonal cycle. \Companion{} analyses what this does to deep direct multi-step
+models. We take its remedy as given.
+
+\paragraph{Evaluation and reproducibility.} Hewamalage et
+al.~\citep{hewamalage2023forecast} catalogue evaluation errors in machine
+learning forecasting, among them single-origin evaluation and unsuitable
+significance tests. Leakage and inconsistent benchmark pipelines can change a
+study's conclusions~\citep{kapoor2023leakage,qiu2024tfb,brigato2025champions}.
+Our reproducibility section adds concrete cases from one project.
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Data and protocol}
+\label{sec:data}
+
+\subsection{One store and its hierarchy}
+
+M5 contains daily unit sales of 3{,}049 products in ten Walmart stores, from
+29 January 2011 to 22 May 2016, with prices, an event calendar and the days of
+SNAP benefit payments~\citep{makridakis2022m5}. We use one store, CA\_1. The
+restriction follows from compute: one Mamba training run takes about two hours
+on the Apple-silicon laptop used for this study (Section~\ref{sec:models}).
+Because the engineered features use lags of up to 182 days, the usable history
+starts on 30 July 2011.
+
+Restricted to one store, the M5 hierarchy has 9{,}180 series linked to the
+3{,}049 items by a summing matrix $\mathbf{S} \in \{0,1\}^{9180 \times 3049}$,
+$\mathbf{y}_t = \mathbf{S}\mathbf{b}_t$. With one state and one store, many
+levels are numerically identical (Table~\ref{tab:degeneracy}). The twelve
+declared levels collapse to four distinct ones, and the 33 aggregate series
+contain only \textbf{11 distinct series}: the store total, three categories and
+seven departments. Because WRMSSE averages over the twelve declared levels, each
+distinct level carries exactly one quarter of the score, and one series, the
+store total, carries a quarter. Every conclusion about reconciliation below is
+limited by this structure.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lrr}
+\toprule
+Identical levels & Distinct series & Share of WRMSSE \\
+\midrule
+1 = 2 = 3 (store total)     & 1       & 25\% \\
+4 = 6 = 8 (category)        & 3       & 25\% \\
+5 = 7 = 9 (department)      & 7       & 25\% \\
+10 = 11 = 12 (item)         & 3{,}049 & 25\% \\
+\bottomrule
+\end{tabular}
+\caption{The twelve M5 levels on one store collapse to four distinct groups.}
+\label{tab:degeneracy}
+\end{table}
+
+\subsection{Evaluation windows}
+
+Table~\ref{tab:windows} and Figure~\ref{fig:windows} give the three 28-day
+windows. At each window, training uses only data before the validation window,
+and the validation window holds the 28 days before the test window.
+
+\begin{table}[h]
+\centering\footnotesize
+\begin{tabular}{llll}
+\toprule
+Window & Validation & Test (M5 days) & Role here \\
+\midrule
+O1 & 1--28 Feb 2016  & 29 Feb -- 27 Mar 2016 (d\_1858--1885) & development \\
+O2 & 29 Feb -- 27 Mar & 28 Mar -- 24 Apr 2016 (d\_1886--1913) & development \\
+O3 & 28 Mar -- 24 Apr & 25 Apr -- 22 May 2016 (d\_1914--1941) & leaderboard window \\
+\bottomrule
+\end{tabular}
+\caption{Evaluation windows. O3 is the M5 public-leaderboard window, not the
+private evaluation window (d\_1942--1969), which we do not use.}
+\label{tab:windows}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.85\textwidth]{figures/origins.pdf}
+\caption{The three evaluation windows on M5.}
+\label{fig:windows}
+\end{figure}
+
+The status of the windows matters for how the results should be read.
+\begin{itemize}[noitemsep]
+  \item \textbf{O3} is the window on which the phase defect was found. The
+        corrected model was designed after looking at it, so results on O3 are
+        on a \emph{previously seen} window. The project's reconciliation study
+        and the first parity result were produced on O3 and exist only there.
+  \item \textbf{O1 and O2} played no part in finding the defect. They were,
+        however, used to develop the design of \companion, so they are
+        development windows rather than untouched ones.
+\end{itemize}
+No window in this paper is truly held out. We therefore treat the O1/O2
+benchmark as the main evidence for Q1, report O3 separately, and report the
+reconciliation study as a result on O3 only.
+
+\subsection{Metric and tests}
+
+Accuracy is the M5 metric, WRMSSE~\citep{makridakis2022m5}. For series $i$ with
+training history $y_1, \dots, y_n$ and forecasts over $h = 28$ days,
+\begin{equation}
+  \text{RMSSE}_i = \sqrt{\frac{\frac{1}{h}\sum_{t=n+1}^{n+h}(y_t - \hat{y}_t)^2}
+                               {\frac{1}{n-1}\sum_{t=2}^{n}(y_t - y_{t-1})^2}},
+  \qquad
+  \text{WRMSSE} = \frac{1}{12}\sum_{\ell=1}^{12}\sum_{i \in \mathcal{L}_\ell}
+                  w_{\ell,i}\,\text{RMSSE}_{\ell,i},
+\end{equation}
+with weights $w_{\ell,i}$ given by each series' share of dollar sales in its
+level over the last 28 training days. Weights are recomputed within CA\_1, so no
+value here is comparable with the M5 leaderboard. Every model produces
+bottom-level forecasts; higher levels are obtained through $\mathbf{S}$, except
+where a reconciliation method says otherwise.
+
+WRMSSE is a fixed weighted sum of per-series RMSSEs. The difference
+$\Delta = \text{WRMSSE}_1 - \text{WRMSSE}_2$ between two forecasts can therefore
+be recomputed exactly under resampling of the test days. We use a circular block
+bootstrap~\citep{kunsch1989jackknife,politis1992circular} with seven-day blocks
+and 2{,}000 resamples, giving a 95\% percentile interval and a two-sided
+$p$-value for the metric itself; the smallest attainable $p$ is about $0.001$.
+Paired differences over (window, seed) pairs are summarised with an exact sign
+test and, for six or more pairs, a Wilcoxon signed-rank
+test~\citep{wilcoxon1945individual}. Where several methods are compared with one
+reference we apply Holm's adjustment~\citep{holm1979simple}.
+
+We do not use the Diebold--Mariano test~\citep{diebold1995comparing} on
+bottom-level errors, which earlier versions of this work used. It sees none of
+the aggregate levels that carry three quarters of WRMSSE, and
+Section~\ref{sec:recon-results} shows it reaching the opposite verdict from the
+metric.
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Models}
+\label{sec:models}
+
+\subsection{Sequence models in one framework}
+
+Mamba~\citep{gu2023mamba}, S4D~\citep{gu2022s4d}, an LSTM~\citep{hochreiter1997long}
+and an MLP share one training framework (Table~\ref{tab:settings}). Each is a
+global direct multi-step forecaster. It reads a 56-day context of an item's sales,
+scaled by the item's training maximum, and emits all 28 forecast days at once
+through a linear head with one bias per output slot. Fifteen known-future
+calendar covariates enter for each forecast day through a linear head shared
+across slots and initialised at zero: a day-of-week one-hot (7), SNAP (1), an
+any-event flag (1), four event-type flags (4) and the month as sine and cosine
+(2). Calendar values are known in advance, so supplying them is not leakage.
+
+Training windows are cut every five days. Five shares no factor with the weekly
+period, so the training contexts end on every weekday. This and the covariates
+are the correction for the phase defect analysed in \companion. Mamba's
+selective scan is implemented in pure PyTorch~\citep{paszke2019pytorch}, because
+the optimised CUDA kernels do not run on Apple silicon.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{>{\raggedright\arraybackslash}p{3.0cm}>{\raggedright\arraybackslash}p{11.4cm}}
+\toprule
+Setting & Value \\
+\midrule
+Context, horizon & 56 days; 28 days \\
+Windows & Stride 5; windows whose 28-day target is all zero are dropped \\
+Mamba & Width 64, 4 blocks, state 16, convolution 4, expansion 2 (132{,}220 parameters) \\
+S4D & Width 64, 4 blocks, state 16 (32{,}108 parameters) \\
+LSTM; MLP & Width 64, 2 layers (52{,}460); two hidden layers of 64, GELU (9{,}708) \\
+Optimiser & AdamW~\citep{loshchilov2019decoupled}, learning rate $10^{-3}$, weight decay $10^{-4}$, cosine schedule~\citep{loshchilov2017sgdr} \\
+Training & Squared error, batch 256, gradient norm clipped at 1 \\
+Budget, O1/O2 & 10 epochs, no early stopping; validation held out and logged only \\
+Budget, O3 & 15 epochs; validation not held out (Section~\ref{sec:o3}) \\
+\bottomrule
+\end{tabular}
+\caption{Settings of the four sequence models. Parameter counts are for M5 with
+covariates.}
+\label{tab:settings}
+\end{table}
+
+\subsection{Baselines}
+
+\paragraph{LightGBM.} One global model~\citep{ke2017lightgbm} over all items,
+with 48 engineered features and item, department, category and store
+identifiers. The features are sales lags of 28 to 182 days, rolling means and
+standard deviations over 7 to 56 days, a trend ratio, the days since an item's
+first sale, price features, SNAP and event indicators and calendar fields. No
+lag reaches into the forecast period. Hyperparameters follow the leading M5
+solutions: Tweedie loss with variance power 1.1, 128 leaves, learning rate 0.05,
+feature fraction 0.6, bagging fraction 0.8, and up to 700 rounds with early
+stopping (patience 50) on the validation window. Its seed controls bagging and
+feature sampling.
+
+\paragraph{ETS+MinT.} Additive Holt--Winters exponential smoothing with weekly
+seasonality~\citep{hyndman2008forecasting}, fitted to every item and to each of
+the 33 aggregate series, then reconciled with MinT using a diagonal of in-sample
+residual variances~\citep{wickramasuriya2019optimal}. It is deterministic.
+
+\paragraph{Clustered LSTM.} One two-layer LSTM (width 64) per department, seven
+in all, trained for 15 epochs on raw sales with a 28-day context and windows
+advancing one day at a time.
+
+\paragraph{N-BEATS.} The interpretable variant~\citep{oreshkin2020nbeats} from
+neuralforecast~\citep{olivares2022neuralforecast}, trained jointly on all items
+with a 56-day input, a squared-error loss and early stopping on the validation
+window (at most 3{,}000 steps).
+
+\paragraph{Three of these baselines were broken as first run.} ETS+MinT wrote
+every item's forecast under another item's identifier, N-BEATS trained on the
+library's default absolute-error loss, and the clustered LSTM forecast the wrong
+four weeks (Section~\ref{sec:repro}). All results in this paper use the
+corrected versions. The corrected N-BEATS remains lightly tuned: its
+configuration was chosen on two department subsets, early stopping in the
+library keeps the final rather than the best weights, and its seeds vary widely.
+We treat it as a weak deep baseline, not a tuned one.
+
+\paragraph{Cost.} On the same laptop, one 10-epoch Mamba run at O1 or O2 took
+118--123 minutes on the Metal (MPS) backend; S4D took about 6 minutes, the LSTM
+about 3 and the MLP about 1. LightGBM took 17--34 seconds, ETS+MinT about 75
+seconds and N-BEATS 14--38 seconds on the CPU, and the clustered LSTM 2.1--2.3
+hours on the CPU.
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Reconciliation methods}
+\label{sec:recon-methods}
+
+\paragraph{Post-hoc.} Post-hoc methods map base forecasts
+$\hat{\mathbf{y}}_h$ for all 9{,}180 nodes to coherent forecasts
+$\tilde{\mathbf{y}}_h = \mathbf{S}\mathbf{G}\hat{\mathbf{y}}_h$. Bottom-up (BU)
+uses only the bottom rows. The MinT family uses
+$\mathbf{G} = (\mathbf{S}^{\top}\mathbf{W}^{-1}\mathbf{S})^{-1}\mathbf{S}^{\top}\mathbf{W}^{-1}$
+with:
+\begin{itemize}[noitemsep]
+  \item \code{ols}: $\mathbf{W} = \mathbf{I}$;
+  \item \code{wls\_struct}: $\mathbf{W} = \operatorname{diag}(\mathbf{S}\mathbf{1})$,
+        weights proportional to the number of items under each node;
+  \item \code{wls\_var}: $\mathbf{W}$ diagonal with each node's residual variance;
+  \item \code{mint\_shrink}: a shrinkage estimate of the full residual
+        covariance~\citep{schafer2005shrinkage}.
+\end{itemize}
+Residuals are taken on the validation window.
+
+\paragraph{Trainable.} A pretrained backbone is fine-tuned with a loss on the
+aggregated forecast $\mathbf{S}\hat{\mathbf{b}}$, back-propagated through
+$\mathbf{S}$. Seven losses were tested:
+\begin{itemize}[noitemsep]
+  \item \code{diff\_mint\_log}: squared error of $\log(1+y)$ over all nodes;
+  \item \code{wrmsse}: a differentiable WRMSSE surrogate, each node's squared
+        error divided by its naive-forecast scale $d_i^2$;
+  \item \code{levelwise}: per-level squared error divided by the level's variance;
+  \item \code{levelwise\_wls}: squared error weighted by $1/d_i^2$, clipped at $10^4$;
+  \item \code{projection\_ols}: the forecast is pulled towards its OLS projection;
+  \item \code{erm}: a free $3049 \times 9180$ reconciliation matrix learned
+        jointly, initialised at the OLS solution;
+  \item \code{sharq\_inspired}: per-level absolute error divided by the level's variance.
+\end{itemize}
+On this data \code{levelwise\_wls} and \code{wrmsse} are the same function: no
+series reaches the clip (the largest $1/d_i^2$ is 17.02). They produce the same
+forecasts to within float rounding, and we report them as one method.
+
+\paragraph{Backbone and protocol.} All methods start from the corrected Mamba of
+Section~\ref{sec:o3}. To give it in-distribution forecasts for every node, it is
+trained on the items and on the 11 distinct aggregate series, oversampled
+25-fold so that they make up 8.3\% of the training series. Stage-2 fine-tuning
+uses a single 28-day window, from the end of the training data through the
+validation period. Forecasts are scored on O3 with scales and weights from the
+bottom-level history before the validation window. Each method is run with seeds
+42, 1 and 7. Because all three seeds share one test window, the seed-averaged
+$\Delta$ against BU is bootstrapped jointly, with Holm's adjustment over the
+eleven methods (the smallest adjusted $p$ is $0.011$).
+
+\paragraph{A caveat on how the study was run.} For each seed, the eleven methods
+were run in one Python process, in August 2026. That was before we found the
+shared-process failure of Section~\ref{sec:repro} and before the safeguards of
+Table~\ref{tab:safeguards} existed; the forecast files carry no provenance
+manifest. Two internal checks show no sign of that failure here. The
+\code{levelwise\_wls} loss, run after \code{erm}, reproduces \code{wrmsse}, run
+before it, to within $6 \times 10^{-5}$ per series-day in every seed; and
+\code{erm} took about as long as the other losses (405--484 seconds each on
+seed~42), not 5.4 times longer. The \code{erm} and \code{sharq\_inspired} rows
+have nevertheless not been reproduced in isolation.
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Results}
+\label{sec:results}
+
+\subsection{The development windows O1 and O2}
+\label{sec:dev}
+
+Table~\ref{tab:dev} gives WRMSSE on the two development windows. The sequence
+model runs are the stride-5, covariate runs of \companion{} for seeds 42, 1 and
+7. That paper does not compare them with the baselines; the comparisons below are
+new. Each neural run is paired with the LightGBM, clustered LSTM and N-BEATS run
+of the same seed, and with the single deterministic ETS+MinT run.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{llcc}
+\toprule
+Model & Input & O1 & O2 \\
+\midrule
+Mamba          & sales + 15 calendar & $0.582 \pm 0.011$ & $0.560 \pm 0.022$ \\
+S4D            & sales + 15 calendar & $0.625 \pm 0.021$ & $0.565 \pm 0.023$ \\
+LSTM (global)  & sales + 15 calendar & $0.588 \pm 0.019$ & $0.553 \pm 0.026$ \\
+MLP            & sales + 15 calendar & $0.598 \pm 0.010$ & $0.555 \pm 0.004$ \\
+\midrule
+LightGBM       & 48 features         & $0.638 \pm 0.017$ & $\mathbf{0.485 \pm 0.023}$ \\
+ETS+MinT       & sales               & $0.620$           & $0.556$ \\
+Clustered LSTM & sales               & $0.824 \pm 0.005$ & $0.757 \pm 0.016$ \\
+N-BEATS        & sales               & $0.834 \pm 0.055$ & $0.796 \pm 0.060$ \\
+\bottomrule
+\end{tabular}
+\caption{WRMSSE on CA\_1 at the development windows, mean $\pm$ standard
+deviation over seeds 42, 1 and 7 (ETS+MinT is deterministic). The best value
+at O1, Mamba, is not significantly better than LightGBM in any seed
+(Table~\ref{tab:paired}).}
+\label{tab:dev}
+\end{table}
+
+\begin{table}[h]
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lcccccc}
+\toprule
+ & \multicolumn{3}{c}{vs LightGBM} & vs ETS+MinT & vs clust.\ LSTM & vs N-BEATS \\
+\cmidrule(lr){2-4}
+Family & Mean $\Delta$ (range) & Better & Sig.\ worse & Mean $\Delta$ & Mean $\Delta$ & Mean $\Delta$ \\
+\midrule
+Mamba & $+0.009$ ($-0.067$, $+0.083$) & 3/6 & 3 & $-0.017$ & $-0.219$\,* & $-0.244$\,* \\
+S4D   & $+0.033$ ($-0.024$, $+0.083$) & 2/6 & 3 & $+0.007$ & $-0.196$\,* & $-0.220$\,* \\
+LSTM  & $+0.009$ ($-0.070$, $+0.072$) & 3/6 & 3 & $-0.017$ & $-0.220$\,* & $-0.244$\,* \\
+MLP   & $+0.015$ ($-0.047$, $+0.090$) & 3/6 & 2 & $-0.011$ & $-0.214$\,* & $-0.238$\,* \\
+\bottomrule
+\end{tabular}
+\caption{Paired differences $\Delta = \text{WRMSSE(family)} - \text{WRMSSE(baseline)}$
+over the six (window, seed) pairs; negative means the family is more accurate.
+``Better'': pairs in which the family is ahead. ``Sig.\ worse'': pairs in which
+LightGBM is significantly ahead under the exact-metric bootstrap ($p < 0.05$);
+no family is significantly ahead of LightGBM in any pair. Against ETS+MinT no
+pair is significant for any family. *: the family is significantly ahead in all
+six pairs (sign test $p = 0.031$).}
+\label{tab:paired}
+\end{table}
+
+Four findings follow from Tables~\ref{tab:dev} and~\ref{tab:paired}.
+
+\paragraph{Mamba and LightGBM trade places.} At O1 Mamba is ahead of LightGBM
+for all three seeds, by 0.049 to 0.067, but no single difference is
+significant ($p = 0.19$ to $0.42$). At O2 LightGBM is ahead for all three
+seeds, by 0.066 to 0.083, and each difference is significant ($p \le 0.013$).
+Pooled over the six pairs the mean difference is $+0.009$ (sign test
+$p = 1.0$, Wilcoxon $p = 0.56$). The windows differ in difficulty for LightGBM
+more than for Mamba: LightGBM's score moves by 0.15 between them, Mamba's by
+0.02. The evidence supports parity on average, not a ranking.
+
+\paragraph{S4D is slightly behind Mamba.} S4D follows the same pattern against
+LightGBM (not significantly different at O1, significantly behind at O2) with a
+larger mean gap, $+0.033$. Its O1 mean is 0.043 above Mamba's. \Companion{}
+notes that this S4D variant does not recover the weekly phase reliably from its
+input without covariates; with covariates it is close to the other families.
+
+\paragraph{The architecture matters less than the training design.} The LSTM and
+MLP trained in the same framework, with the same stride and covariates, are as
+close to LightGBM as Mamba is. On these data we find no advantage of a selective
+SSM over a recurrent network or an MLP. Mamba costs about 40 times the training
+time of the LSTM and about 100 times that of the MLP on our hardware.
+
+\paragraph{All four families beat the deep baselines and tie with ETS+MinT.}
+Every family is significantly more accurate than the clustered LSTM and N-BEATS
+in every pair, by 0.15 to 0.32. Against ETS+MinT, Mamba, the LSTM and the MLP
+are ahead in five of six pairs and S4D in three; none of these differences is
+significant.
+
+\paragraph{Where the differences lie.} Table~\ref{tab:dev-levels} splits WRMSSE
+into its four distinct levels. At the item level all models are within 0.03 of
+each other, and every sequence model is at least as accurate as LightGBM at both
+windows. The ranking is decided at the aggregates. LightGBM's advantage at
+O2 is entirely there: its store-total RMSSE is 0.288 against Mamba's 0.408.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{llcccc}
+\toprule
+Window & Model & Total & Category & Department & Item \\
+\midrule
+O1 & Mamba    & \textbf{0.400} & \textbf{0.520} & \textbf{0.626} & 0.782 \\
+   & S4D      & 0.449 & 0.581 & 0.682 & 0.788 \\
+   & LightGBM & 0.498 & 0.600 & 0.656 & 0.798 \\
+   & ETS+MinT & 0.480 & 0.576 & 0.643 & \textbf{0.780} \\
+\midrule
+O2 & Mamba    & 0.408 & 0.485 & 0.560 & \textbf{0.785} \\
+   & S4D      & 0.391 & 0.494 & 0.584 & 0.790 \\
+   & LightGBM & \textbf{0.288} & \textbf{0.375} & \textbf{0.488} & 0.790 \\
+   & ETS+MinT & 0.364 & 0.453 & 0.599 & 0.806 \\
+\bottomrule
+\end{tabular}
+\caption{RMSSE by distinct hierarchy level (total = M5 levels 1--3, category =
+4, 6, 8, department = 5, 7, 9, item = 10--12), mean over seeds 42, 1 and 7.}
+\label{tab:dev-levels}
+\end{table}
+
+\subsection{The leaderboard window O3}
+\label{sec:o3}
+
+The first parity result of the project was obtained on O3. We report it
+separately because O3 is the window on which the phase defect was found, and
+because the Mamba model there differs from the development-window runs in three
+ways:
+\begin{itemize}[noitemsep]
+  \item it trained for 15 epochs, a budget chosen from the flattening of the
+        training loss in a 30-epoch run, not the fixed 10 epochs used at O1 and O2;
+  \item its training windows were cut from the training and validation periods
+        together, so its validation loss was not held out (it was used for
+        monitoring only, never for selection);
+  \item it was trained with the 11 distinct aggregates oversampled, as the
+        reconciliation backbone (Section~\ref{sec:recon-methods}).
+\end{itemize}
+Its bottom-up forecasts are the \code{BU} row of the reconciliation study.
+
+\begin{table}[h]
+\centering\small
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{lccccc}
+\toprule
+Model & WRMSSE & Total & Category & Department & Item \\
+\midrule
+Mamba, corrected (3 seeds)  & $\mathbf{0.491 \pm 0.004}$ & 0.299 & \textbf{0.406} & 0.476 & \textbf{0.784} \\
+LightGBM (1 run)            & 0.495 & \textbf{0.291} & 0.419 & \textbf{0.474} & 0.795 \\
+ETS+MinT (corrected)        & 0.576 & 0.469 & 0.506 & 0.542 & 0.787 \\
+N-BEATS (corrected, 3 seeds) & $0.791 \pm 0.078$ & 0.68--0.86 & --- & --- & 0.79--0.80 \\
+\midrule
+\multicolumn{6}{l}{\emph{Before correction (superseded, for the record)}} \\
+Mamba, stride 7, no covariates & 1.282 & 1.498 & 1.433 & 1.366 & 0.831 \\
+S4D, stride 7, no covariates   & 1.367 & 1.620 & 1.541 & 1.464 & 0.845 \\
+ETS+MinT, identifiers permuted & 2.589 & 0.492 & 4.308 & 4.114 & 1.444 \\
+N-BEATS, absolute-error loss   & 1.602 & 1.953 & 1.843 & 1.771 & 0.840 \\
+\bottomrule
+\end{tabular}
+\caption{WRMSSE and RMSSE by distinct level on O3 (the M5 public-leaderboard
+window). Mamba seeds 42, 1, 7 score 0.487, 0.494, 0.493. N-BEATS seeds score
+0.751, 0.740, 0.881. Superseded rows are single runs. The clustered
+LSTM is omitted: its O3 run forecast the wrong window and was not
+re-run.}
+\label{tab:o3}
+\end{table}
+
+On O3 Mamba and LightGBM are indistinguishable (Table~\ref{tab:o3}). The
+exact-metric bootstrap gives, for each seed against the single LightGBM run,
+$\Delta = -0.008$ (95\% interval $[-0.083, 0.065]$, $p = 0.88$), $-0.001$
+($[-0.060, 0.064]$, $p = 0.98$) and $-0.001$ ($[-0.062, 0.065]$, $p = 0.98$);
+for the seed average, $\Delta = -0.003$ ($[-0.066, 0.064]$, $p = 0.96$).
+Mamba is better at the category and item levels and LightGBM at the store total
+and department level. As on the development windows, the item level differs
+little; the store total alone decides a quarter of the score.
+
+The superseded rows show the size of the correction. The phase-defective Mamba
+was close to LightGBM at the item level and far behind at every aggregate
+(Figure~\ref{fig:levels}), the signature of forecasts with the right weekly
+shape in the wrong phase. Correcting the training design cut its WRMSSE by
+62\%. \Companion{} gives the mechanism.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.82\textwidth]{figures/levels.pdf}
+\caption{RMSSE by distinct level on O3. The Mamba model as first trained
+(stride 7, no covariates, seed 42) was close to LightGBM for items and far
+behind at every aggregate; the corrected model (mean of three seeds) closes the
+gap. \authornote{the figure plots the item value as 0.785; the saved per-seed
+values average 0.7845, reported as 0.784 in Table~\ref{tab:o3}. Regenerate the
+figure or accept the rounding.}}
+\label{fig:levels}
+\end{figure}
+
+\subsection{Reconciliation on O3}
+\label{sec:recon-results}
+
+Table~\ref{tab:recon} and Figure~\ref{fig:recon} compare the eleven methods
+with BU. These results exist only for O3.
+
+\begin{table}[h]
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{llrrcr}
+\toprule
+Arm & Method & WRMSSE & $\Delta$ vs BU & 95\% interval of $\Delta$ & $p_{\text{Holm}}$ \\
+\midrule
+post-hoc  & \code{wls\_var}                        & 0.4876 & $-0.004$ & $[-0.018,\ 0.011]$ & 0.573 \\
+post-hoc  & \textbf{bottom-up (BU)}                & \textbf{0.4914} & --- & --- & --- \\
+post-hoc  & \code{mint\_shrink}                    & 0.5398 & $+0.048$ & $[0.007,\ 0.081]$  & 0.054 \\
+post-hoc  & \code{wls\_struct}                     & 0.6318 & $+0.140$ & $[0.077,\ 0.190]$  & 0.011 \\
+post-hoc  & \code{ols}                             & 0.7412 & $+0.250$ & $[0.184,\ 0.305]$  & 0.011 \\
+trainable & \code{wrmsse} = \code{levelwise\_wls}  & 0.8650 & $+0.374$ & $[0.063,\ 0.682]$  & 0.011 \\
+trainable & \code{levelwise}                       & 0.8859 & $+0.395$ & $[0.087,\ 0.703]$  & 0.011 \\
+trainable & \code{projection\_ols}                 & 0.8920 & $+0.401$ & $[0.094,\ 0.705]$  & 0.011 \\
+trainable & \code{sharq\_inspired}                 & 1.2759 & $+0.785$ & $[0.514,\ 1.063]$  & 0.011 \\
+trainable & \code{diff\_mint\_log}                 & 1.6023 & $+1.111$ & $[0.870,\ 1.361]$  & 0.011 \\
+trainable & \code{erm}                             & 1.8040 & $+1.313$ & $[1.089,\ 1.548]$  & 0.011 \\
+\bottomrule
+\end{tabular}
+\caption{Reconciliation of the corrected Mamba on O3: seed-mean WRMSSE over
+seeds 42, 1 and 7. $\Delta$ and its interval come from the joint bootstrap of
+the seed-averaged difference; $p$ is Holm-adjusted over the methods. Every method
+with $p_{\text{Holm}} = 0.011$ is also significantly worse than BU in each seed
+separately; \code{mint\_shrink} is significantly worse in two of the three
+seeds.}
+\label{tab:recon}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.86\textwidth]{figures/reconciliation.pdf}
+\caption{Change in WRMSSE against bottom-up on O3, with the 95\% interval of
+Table~\ref{tab:recon}. \code{mint\_shrink} is not significant after Holm's
+adjustment although its unadjusted interval excludes zero. \code{wrmsse} stands
+for both itself and \code{levelwise\_wls}.}
+\label{fig:recon}
+\end{figure}
+
+\paragraph{No method improves on bottom-up.} The best method, \code{wls\_var},
+is 0.004 lower than BU. Its interval contains zero, the sign of its difference
+changes across seeds, and its adjusted $p$ is 0.57: it ties.
+\code{mint\_shrink} is worse on every seed but not significantly so after
+adjustment. The other two post-hoc methods and all trainable losses are
+significantly worse.
+
+\paragraph{Post-hoc methods rank by how much they trust the aggregates.}
+\code{ols} gives every node equal weight and is the worst post-hoc method;
+\code{wls\_struct} weights nodes by size; \code{wls\_var} down-weights noisy nodes
+and ties with BU. This is the ordering expected if the backbone's direct
+aggregate forecasts are worse than the sums of its item forecasts. Even with
+25-fold oversampling, aggregates are 8.3\% of the training series, so the
+backbone's forecast of the store total is weaker than the sum of its 3{,}049 item
+forecasts. Any method that blends the direct aggregate forecasts into the
+bottom level imports that error. The two methods that trust the aggregates most
+are also the least stable across seeds (relative standard deviation across seeds 10\% for
+\code{wls\_struct} and 15\% for \code{ols}, against 0.4--3.9\% for the other
+methods), as
+expected if their accuracy depends on each seed's aggregate forecasts.
+
+\paragraph{Every trainable loss is worse.} The best, \code{wrmsse}, is 0.37
+above BU, a 76\% increase. The free-form \code{erm} matrix, the most flexible
+method, is the worst at 1.80.
+
+\paragraph{A bottom-level test reverses four verdicts.} A Diebold--Mariano test
+on bottom-level squared errors called \code{wrmsse}, \code{levelwise\_wls} and
+\code{levelwise} significantly \emph{better} than BU in two of three seeds, and
+\code{projection\_ols} not different. Under the exact-metric test all four are
+significantly worse in every seed. The two tests disagree because the methods
+differ little at the item level and a great deal at the aggregates. For seed 42,
+item-level RMSSE spans 0.782--0.860 across the twelve rows, while store-total
+RMSSE spans 0.283--2.316.
+
+\subsection{Stage-2 end points depend on the backbone}
+\label{sec:stage2}
+
+Table~\ref{tab:stage2} collects the end points of the three metric-aligned
+trainable losses on every backbone from which they have been run.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{llccc}
+\toprule
+Stage-1 backbone & Its WRMSSE & \code{wrmsse} & \code{levelwise} & \code{projection\_ols} \\
+\midrule
+Corrected, 15 epochs, 3 seeds            & 0.491 & 0.865 & 0.886 & 0.892 \\
+Corrected, 30 epochs, seed 42            & 0.490 & 0.887 & 0.874 & 0.872 \\
+Phase-defective, 10 epochs, 3 seeds      & 1.321 & 0.636 & 0.676 & 0.666 \\
+Phase-defective, 30 epochs, seed 42      & 1.282 & 0.909 & --- & --- \\
+\bottomrule
+\end{tabular}
+\caption{WRMSSE on O3 after Stage-2 fine-tuning, by backbone. Phase-defective
+backbones: stride 7, no covariates. The 30-epoch defective row is a
+re-run of the \code{wrmsse} loss from the original weights with the current
+code; the other two losses were not re-run from those weights.}
+\label{tab:stage2}
+\end{table}
+
+Two observations follow. On a correctly phased backbone, fine-tuning on the
+aggregated loss always made things worse, from 0.49 to 0.87--0.89. On a
+phase-defective backbone it made them much better, but where it ended depended
+on the backbone: 0.64--0.68 from the 10-epoch model and 0.91 from the 30-epoch
+one. We do not have an explanation for this difference, and we do not claim
+that Stage-2 converges to a fixed point. The common feature is that Stage-2
+fine-tunes on one 28-day window, so it can move the forecast far from what the
+backbone learned. Whether a design that fine-tunes on many windows, or that
+freezes the backbone, behaves differently is untested.
+
+\subsection{How an earlier version reached the opposite conclusion}
+\label{sec:history}
+
+The first version of the reconciliation study concluded that trainable
+reconciliation was the largest lever available to the SSM. On seed 42,
+\code{projection\_ols} reduced WRMSSE from 1.282 to 0.901, a 30\% gain, and a
+bottom-level Diebold--Mariano test called it significant at $p < 0.001$. That
+conclusion was wrong. We report it as a cautionary history, not as a result.
+
+\paragraph{The backbone was defective.} Its forecasts were rotated two days
+against the weekly cycle (\companion). A phase fingerprint, the circular shift of
+the store-total forecast that best correlates with the actuals, shows what the
+losses were doing. For the plain backbone the correlation at shift zero was
+$-0.13$, with the best shift at $-2$ (correlation 0.93). After
+\code{projection\_ols} the correlation at shift zero was 0.58, with the best
+shift at $+6$ (correlation 0.83). The loss had partly undone the rotation, and
+it had damped the weekly amplitude: the forecast's standard deviation was 548
+against an actual 911. A phase correction applied to the plain backbone at
+inference, with no reconciliation, reached 0.510 on the first 26 days of the
+window and beat every reconciliation variant.
+
+\paragraph{The published table mixed code states.} The original table reported
+\code{wrmsse} and \code{levelwise\_wls}, the same function on this data, 28\%
+apart (0.904 against 1.164). Section~\ref{sec:repro} explains how. Regenerated
+from one commit, with one process per variant, the trainable losses still cut
+the defective backbone's error by half (\code{wrmsse}: $1.321 \pm 0.010$ to
+$0.636 \pm 0.010$), while on the corrected backbone they increase it by 76\%.
+
+The general lesson is that a reconciliation method's benefit can be judged only
+against a correctly specified base model. On a defective one, an improvement may
+be the method compensating for the defect.
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Reproducibility lessons}
+\label{sec:repro}
+
+Most corrections in this project came from discovering that a number already
+reported was wrong. The failures below share one property: \textbf{none raised
+an error}. Each produced a plausible number. Table~\ref{tab:safeguards} pairs
+each with the safeguard that now prevents it or makes it loud.
+
+\paragraph{A results table assembled from several code states.} The two
+identical losses \code{wrmsse} and \code{levelwise\_wls} were reported 28\%
+apart. Re-running both under the original conditions, plus a repeat of one, gave
+0.90945 three times: the harness was deterministic and neither published value
+could be reproduced. The forecast files behind those rows had been written four
+days before the ablation code was first committed. The ablation script skipped
+any variant whose forecast file existed, so the rows were never regenerated.
+A ``forced'' rerun did not help, because the step that collected results read
+every forecast file on disk.
+
+\paragraph{A variant silently changed by shared process state.} The first
+regeneration ran all ten variants in one Python process. Variants one to four
+reproduced their earlier values exactly. Variant five, \code{erm}, which fits a
+free $3049 \times 9180$ matrix, ran 5.4 times slower than in isolation and
+returned a WRMSSE 17\% different from its isolated value. Variants six to nine
+produced forecasts that were entirely missing values, and the tenth never
+finished. Run on its own from the same saved weights, one of the failed variants
+trained normally. The failure tracked a variant's position in the sweep, not
+its loss. Re-seeding the random generators before each variant, added earlier
+to remove order effects, could not help: it resets random state, not allocator
+or library state. The missing-value variants were the harmless failures, because
+they were visibly broken. \code{erm} was the dangerous one. Running one process
+per variant removed the problem, and isolation left the first four variants
+bit-identical.
+
+\paragraph{Missing forecasts scored as blanks.} A forecast file of missing values
+was collected into the results like any other and scored as missing data rather
+than as an error. A related failure: a base model reported itself ready whenever
+its network object existed, so a run that crashed mid-training passed a
+half-trained model to its dependent variants.
+
+\paragraph{A seed-instability pattern produced by the harness.} The original
+multi-seed table flagged four reconciliation variants as seed-unstable (relative
+standard deviation above 5\%, up to 8.0\%). In the regenerated table none is,
+and the relative standard deviation falls for every variant
+(Table~\ref{tab:seeds}). The instability was a property of the harness, not of
+the methods. The two tables also differ in Stage-1 budget (30 against 10
+epochs), so the size of each change is not attributable to the harness alone;
+but the original values cannot be reproduced at any budget, because they predate
+their own code.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lcc}
+\toprule
+Variant (defective backbone) & Original table & Regenerated \\
+\midrule
+\code{sharq\_inspired}             & $1.066 \pm 0.085$ (8.0\%) & $1.039 \pm 0.021$ (2.0\%) \\
+\code{feat\_wrmsse}                & $1.100 \pm 0.080$ (7.3\%) & $0.628 \pm 0.019$ (3.0\%) \\
+\code{feat\_levelwise}             & $1.091 \pm 0.071$ (6.5\%) & $0.636 \pm 0.017$ (2.7\%) \\
+\code{feat\_sharq\_inspired}       & $1.147 \pm 0.062$ (5.4\%) & $0.993 \pm 0.044$ (4.4\%) \\
+\code{wrmsse}                      & $0.907 \pm 0.038$ (4.2\%) & $0.636 \pm 0.010$ (1.6\%) \\
+\code{levelwise\_wls}              & $1.109 \pm 0.047$ (4.3\%) & $0.636 \pm 0.010$ (1.6\%) \\
+\bottomrule
+\end{tabular}
+\caption{Seed variation (three seeds, mean $\pm$ standard deviation, relative
+standard deviation in brackets) of reconciliation variants on the
+phase-defective backbone, before and after regeneration from one commit with one
+process per variant. The first four were flagged as unstable in the original
+table. \code{feat\_}: the backbone also received 22 engineered features.}
+\label{tab:seeds}
+\end{table}
+
+\paragraph{Three broken baselines.}
+\begin{itemize}[noitemsep]
+  \item \textbf{ETS+MinT: forecasts under the wrong identifiers.} The columns of
+        $\mathbf{S}$ followed the order of the sales file, while the code read
+        the reconciled bottom rows in alphabetical order; the two orders agreed
+        for none of the 3{,}049 items. The store total is unchanged by any
+        reordering, so it looked normal (RMSSE 0.49) while category-level RMSSE
+        was about 4.3. A second defect meant the MinT step received forecasts
+        that were already coherent and did nothing. Corrected, WRMSSE fell from
+        2.589 to 0.576.
+  \item \textbf{N-BEATS: a library default.} The library's default training loss
+        is the mean absolute error, whose optimum is each series' median, close
+        to zero for intermittent items. Every level was under-forecast by about
+        28\%, and more training made it worse. A setting meant as epochs had also
+        been passed as 15 optimiser steps. With a squared-error loss and early
+        stopping, WRMSSE fell from 1.602 to 0.791.
+  \item \textbf{Clustered LSTM: the wrong four weeks.} The model kept only the
+        training data as history, so its forecasts covered the validation
+        window but were scored against the test window. The offset, 28 days, is
+        a whole number of weeks, so the weekly pattern stayed aligned and the
+        error went unnoticed for months.
+\end{itemize}
+
+\paragraph{Covariates and code that silently went stale.} The calendar
+covariates were first built from the training data only, and lookups outside it
+were clamped to the last row, so every forecast day reported the same weekday.
+After that was fixed, the first forecasts from a retrained model still scored
+1.303 instead of 0.490: the training process had imported the old code at
+launch and used it at prediction time.
+
+\paragraph{Failures of evaluation.} The bottom-level significance test
+contradicted the metric (Section~\ref{sec:recon-results}). The validation loss
+of the O3 models was computed on targets that had been trained on, and for
+covariate models without the covariates. The O3 results did not use it for
+selection, but their validation curves are not evidence of generalisation, and
+we do not use them to justify the training budget.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{>{\raggedright\arraybackslash}p{5.2cm}>{\raggedright\arraybackslash}p{9.2cm}}
+\toprule
+Failure & Safeguard \\
+\midrule
+Table mixed from several code states & Provenance manifest (commit, configuration hash, library versions, seed) on every artefact; loaders refuse to merge commits; caches cleared on a forced run \\
+Shared process state & One interpreter per run \\
+Missing-value forecasts; half-trained model reported ready & No step on a non-finite loss; no forecast with missing values can be written; readiness requires a saved model \\
+Covariate clamping; stale code & Lookups raise outside their range; batches run from a frozen checkout of one commit \\
+Wrong identifiers; wrong window & Forecasts written in the column order of $\mathbf{S}$, tested on a shuffled toy hierarchy; forecast dates checked against the context end \\
+Library default loss & Loss and training length set explicitly and logged \\
+Test blind to the metric & Bootstrap of the exact WRMSSE difference \\
+Validation not held out & Training windows and scaling stop before validation \\
+\bottomrule
+\end{tabular}
+\caption{Silent failures found in this study and the safeguards adopted.}
+\label{tab:safeguards}
+\end{table}
+
+\paragraph{Lessons.} Three are general. First, plausible numbers are the
+dangerous failure mode; a pipeline should refuse rather than clamp, skip or score
+missing values as blanks. Second, the order of execution and the history of the
+code are hidden experimental factors unless every run is isolated and tied to one
+commit; re-seeding is not isolation. Third, a baseline that cannot share a
+suspected defect is the quickest diagnostic. LightGBM, which reads the weekday
+directly, was unaffected by the phase defect under identical evaluation code, and
+that contrast pointed at the model rather than the harness.
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Limitations}
+\label{sec:limitations}
+
+\begin{itemize}
+  \item \textbf{One store, eleven distinct aggregates.} All results are for
+        CA\_1. A quarter of every WRMSSE is the error of one series. The
+        reconciliation study cannot separate ``reconciliation does not help a
+        deep forecaster'' from ``reconciliation cannot help on a hierarchy with
+        eleven distinct aggregates''; we consider the second more likely. A
+        hierarchy with many distinct aggregates, such as all ten M5 stores
+        modelled jointly, is needed to test the general claim.
+  \item \textbf{Few windows, none untouched.} The benchmark uses two development
+        windows that also served to develop \companion. The O3 results, including
+        the whole reconciliation study, are on the window on which the defect
+        was found.
+  \item \textbf{Different Mamba protocols on O3 and O1/O2.} The O3 Mamba
+        trained for 15 epochs on non-held-out data with oversampled aggregates;
+        the development-window runs trained for 10 epochs, with held-out
+        validation and no aggregates. The two sets of numbers should not be
+        compared directly.
+  \item \textbf{Parity, not superiority.} No family is significantly better than
+        LightGBM in any pair, and LightGBM is significantly better at O2.
+  \item \textbf{Tuning.} LightGBM uses published M5 hyperparameters, and the
+        neural models use one configuration chosen without a search. Neither
+        side was tuned on these windows, and a tuned comparison could differ.
+        LightGBM has a single run on O3.
+  \item \textbf{Weak deep baselines.} The corrected N-BEATS was configured on two
+        department subsets scored on the O3 window and remains lightly tuned.
+        The clustered LSTM was corrected late and has no valid O3 run.
+  \item \textbf{Three seeds.} Seed-level conclusions rest on three seeds; a sign
+        test over three seeds cannot reach $p < 0.25$.
+  \item \textbf{In-sample residuals for $\mathbf{W}$.} The O3 backbone was
+        trained on the validation period, so the residuals used by
+        \code{wls\_var} and \code{mint\_shrink} are partly in-sample and likely
+        understate the error variance.
+  \item \textbf{The reconciliation study predates our safeguards.} It ran all
+        methods for a seed in one process, without provenance manifests
+        (Section~\ref{sec:recon-methods}). Internal checks show no corruption,
+        but an isolated re-run has not been made.
+  \item \textbf{One Stage-2 design.} The trainable losses were tested with one
+        fine-tuning procedure on a single 28-day window. The result concerns
+        that procedure, not end-to-end hierarchical learning in general.
+  \item \textbf{No reconciled LightGBM.} We did not reconcile LightGBM's
+        forecasts, so we cannot say whether reconciliation helps the tree model
+        on this hierarchy.
+\end{itemize}
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Conclusion}
+\label{sec:conclusion}
+
+On one M5 store, Mamba and S4D that read raw sales and fifteen calendar
+covariates reach the accuracy of a LightGBM model built on 48 engineered
+features. They do not beat it. Mamba and LightGBM trade places between windows,
+S4D is slightly behind, and an LSTM and an MLP in the same framework do as well as
+Mamba at a small fraction of its training cost. What made the state space models
+competitive was the training design, a stride that covers every weekday and
+known-future calendar inputs, more than the state space architecture.
+
+On this store, reconciliation does not improve the corrected Mamba. Bottom-up
+summation is as accurate as the best post-hoc method, and every trainable loss
+we tried is worse. With eleven distinct aggregates there is little for
+reconciliation to use, so this is a finding about CA\_1 rather than about
+reconciliation in general. Two methodological points do generalise. A
+reconciliation method can look effective because it compensates for a defect in
+the base model, and a significance test on bottom-level errors can reach the
+opposite verdict from a hierarchical metric. Both were hidden in our own work
+until the base model was corrected and the test was made to measure the reported
+metric.
+
+\section*{Code and data availability}
+M5 is available from Kaggle. The code is public at
+\url{https://github.com/UdaraN98/msc_research_code}, and the version used for
+this paper is archived at \authornote{insert DOI after minting}. The repository
+contains the data preparation, the models and baselines, the reconciliation
+study (\code{scripts/run\_reconciliation\_study.py}) and its exact-metric
+rescoring (\code{scripts/rescore\_reconciliation\_r2.py}), the one-process-per-variant
+regeneration (\code{scripts/run\_task1\_regeneration.sh}), the baseline audit
+(\code{scripts/audit\_baselines.py}) and the baseline batch
+(\code{scripts/run\_baselines\_batch.sh}). The comparisons of
+Tables~\ref{tab:paired} and~\ref{tab:dev-levels} and the O3 bootstrap of
+Section~\ref{sec:o3} are recomputed from saved forecasts by the scripts in
+\code{paper\_secondary/analysis/}. \authornote{confirm that paper\_secondary/ will
+be included in the archived version}
+
+\section*{Acknowledgements}
+\authornote{acknowledgements and funding, if any}
+
+\bibliographystyle{unsrtnat}
+\bibliography{refs}
+
+\end{document}

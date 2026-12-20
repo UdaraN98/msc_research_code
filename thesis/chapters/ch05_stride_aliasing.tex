@@ -134,12 +134,16 @@ rotation costs nothing. Every experiment here has $H \ge P$.
 Underspecification is a statement about the loss, not about which solution
 training reaches, and in practice the networks reach the positional one: every
 stride-7 model without covariates, across five families, ten stores and four
-windows, is rotated by exactly the predicted two days. There is a simple reason.
-The per-slot biases receive, from the first step, a direct and noise-averaged
-gradient towards the mean target of each slot, which on aliased windows is
-exactly the positional profile $\sigma(r + h)$. Reading the phase from the input
-needs a nonlinear function of a weak cue in a noisy context. Once the biases
-carry the season, no residual is left that could reward reading the phase. The
+windows, is rotated by exactly the predicted two days. A heuristic
+explanation, which we do not prove, is the following. The per-slot biases
+receive, from the first step, a direct and noise-averaged gradient towards the
+mean target of each slot, which on aliased windows is the panel-average profile
+at phase $(r + h) \bmod P$ (the series are heterogeneous and each is scaled by
+its own maximum, so this is an average of their profiles). Reading the phase
+from the input needs a nonlinear function of a weak cue in a noisy context.
+Once the biases carry the season, little residual is left that could reward
+reading the phase, so little in the loss moves training towards the
+phase-reading solution. The
 two solutions are equally good for the loss but not equally easy to reach.
 
 \subsection{Why calendar covariates do not repair it}
@@ -170,8 +174,15 @@ component, so it depends on exactly those free constants, while a forecast from
 a trained phase does not (the corollary). The training data say nothing about
 the constants, and nothing in the loss pulls them to a particular value, so
 where training leaves them depends on the initialisation and the optimisation
-path. Section~\ref{sec:stride-surgery} measures this component directly in the
-trained models.
+path. Section~\ref{sec:stride-surgery} probes this component in the trained
+models.
+
+The result is exact for a covariate head that is linear in the calendar row
+and shared across slots, which is the design of every family here. The local
+MLP of MQ-RNN~\citep{wen2017multi} and the temporal decoder of
+TiDE~\citep{das2023tide} also combine per-slot context with a head shared over
+each slot's calendar row, but they are nonlinear, so the result does not cover
+them exactly.
 
 \begin{figure}[H]
 \centering
@@ -268,7 +279,7 @@ and PatchTST; Mamba ran at strides 24 and 25 with five seeds on two days.
 Forecasts are issued from every hour of a test day. This is the only dataset
 here on which partial aliasing ($1 < g < P$) is possible, because 7 is prime.
 
-\paragraph{Pre-specification.} After an external review asked for more stores,
+\paragraph{Pre-specification.} After feedback on an earlier draft asked for more stores,
 windows and families, the predictions and tests for those runs were written down
 and committed before any of them was trained
 (\code{artifacts/stride\_study/PRESPEC\_REVIEW\_EXPERIMENTS.md}). The
@@ -277,7 +288,10 @@ one, without and with covariates, for four families on three untouched sets:
 the NN5 window O3, the electricity window O3, and the nine M5 stores other than
 CA\_1. That is 24 tests, Holm-corrected together, with the seed (NN5,
 electricity) or the store (M5) as the unit. All 24 hold (Holm-corrected
-$p = 0.023$ each, the smallest attainable). Every run is reported, and none
+$p = 0.023$ each, the smallest attainable). These tests replicate on new data
+the penalty reported by Saleem et al.~\citep{saleem2026phase}; the predictions
+that are new here (rotation, on-phase accuracy, weekday-only covariates and seed
+dependence) are reported as counts. Every run is reported, and none
 crashed. The embedding ablation was registered the same way.
 
 \paragraph{Hardware.} Runs were made on the Mac (Apple MPS) and on rented
@@ -402,7 +416,10 @@ pair. This is the seed dependence the identifiability argument predicts:
 Two further seeds continue the pattern: the stride-7 covariate effect is
 $-0.013$ and $-0.069$ for seed 3 and $+0.424$ and $+0.382$ for seed 11 (O1,
 O2). Every seed keeps its sign across the two origins, while at stride 5 all
-ten pairs improve (by 0.23 to 0.37).
+ten pairs improve (by 0.23 to 0.37). The two origins reuse the seeds, so the
+independent unit is the seed: the seed-level stride-5 effect is negative for 5
+of 5 seeds (exact sign test, one-sided $p = 0.031$), and pooled over the five
+families for 25 of 25 seeds (one-sided $p = 3 \times 10^{-8}$).
 
 Across the five families on CA\_1, covariates hurt for 15 of 25 seeds at
 stride 7 (two-sided sign test $p = 0.42$). On one store, then, the direction is
@@ -458,7 +475,8 @@ changed. In all five families the aligned model is correctly phased in every
 run and averages 0.58--0.59 WRMSSE without covariates and 0.56--0.57 with them,
 over ten runs per family (Tables~\ref{tab:stride-m5}
 and~\ref{tab:stride-families}). Without covariates this is the best cell in
-every family, better even than stride 1: on-phase, output position is an exact
+every family, better even than stride 1 in the three families with a stride-1
+run (MLP, LSTM and S4D): on-phase, output position is an exact
 calendar. With covariates it ties the coprime strides.
 
 \paragraph{Dispersion with the seed as the unit.} O1 and O2 reuse the seeds,
@@ -478,7 +496,8 @@ little.}
 \end{figure}
 
 \begin{table}[H]
-\centering\small
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
 \begin{tabular}{lccccc}
 \toprule
  & Mamba & MLP & LSTM & S4D & PatchTST \\
@@ -488,12 +507,12 @@ Stride 7, aligned    & $-0.025$ (0.019) & $-0.015$ (0.006) & $-0.019$ (0.010) & 
 Stride 5             & $-0.27$ (0.029) & $-0.19$ (0.007) & $-0.17$ (0.013) & $-0.39$ (0.027) & $-0.17$ (0.008) \\
 Stride 8             & -- & $-0.19$ (0.013) & $-0.18$ (0.011) & $-0.41$ (0.020) & -- \\
 \midrule
-Seeds harmed at stride 7 & 3 of 5 & 4 of 5 & 4 of 5 & 3 of 5 & 1 of 5 \\
+Seeds harmed, stride 7 & 3 of 5 & 4 of 5 & 4 of 5 & 3 of 5 & 1 of 5 \\
 SD ratio, 7 vs 5 & 6.9 & 22.6 & 17.8 & 7.4 & 9.7 \\
-\quad centred permutation $p$ & 0.008 & 0.004 & 0.004 & 0.008 & 0.020 \\
+\quad centred perm.\ $p$ & 0.008 & 0.004 & 0.004 & 0.008 & 0.020 \\
 \quad Brown--Forsythe $p$ & 0.027 & 0.016 & 0.072 & 0.059 & 0.007 \\
 SD ratio, O4+O5 ($p$) & 12.5 (0.05) & 25.5 (0.004) & 36.2 (0.004) & 10.9 (0.004) & 18.9 (0.004) \\
-$r$, O1 vs O2 at stride 7 & 0.99 & 0.97 & 0.98 & 0.99 & 0.63 \\
+$r$, O1 vs O2, stride 7 & 0.99 & 0.97 & 0.98 & 0.99 & 0.63 \\
 \bottomrule
 \end{tabular}
 \caption{M5 CA\_1 covariate effect ($\Delta$ WRMSSE), mean over seeds with the
@@ -517,8 +536,9 @@ single runs from $-0.30$ to $+0.51$.}
         contain one or two extreme seeds. Windows O4 and O5 replicate it
         (ratios 11--36).
   \item \textbf{A seed's effect replicates across origins} ($r = 0.97$--$0.99$
-        in four families, 0.63 for PatchTST) although the origins train on
-        different data: the seed, not the data, sets it.
+        in four families, 0.63 for PatchTST). The two training sets differ only
+        by four weeks of data and share the seed's initialisation, so this
+        mainly shows that a seed's effect is reproducible.
   \item \textbf{On-phase, it is small and stable.} With the aligned grid the
         effect averages $-0.015$ to $-0.025$ with SD at most 0.019, in every
         family, and for Mamba it no longer replicates across origins
@@ -538,14 +558,14 @@ non-identification, and large on M5, but not universal.
 \toprule
 Cell ($g$) & MLP & LSTM & S4D & PatchTST \\
 \midrule
-Stride 7 ($g = 7$): none $\to$ covariates  & $1.087 \to 1.054$ & $1.131 \to 1.125$ & $1.135 \to 1.105$ & $0.909 \to 0.896$ \\
-Stride 14 ($g = 7$): none $\to$ covariates & $1.122 \to 1.096$ & $1.170 \to 1.161$ & $1.184 \to 1.169$ & -- \\
-Stride 5 ($g = 1$): none $\to$ covariates  & $0.641 \to 0.601$ & $0.846 \to 0.621$ & $0.872 \to 0.620$ & $0.622 \to 0.596$ \\
-Stride 8 ($g = 1$): none $\to$ covariates  & $0.699 \to 0.628$ & $0.926 \to 0.643$ & $0.923 \to 0.657$ & $0.651 \to 0.616$ \\
+Stride 7 ($g = 7$)  & $1.087 \to 1.054$ & $1.131 \to 1.125$ & $1.135 \to 1.105$ & $0.909 \to 0.896$ \\
+Stride 14 ($g = 7$) & $1.122 \to 1.096$ & $1.170 \to 1.161$ & $1.184 \to 1.169$ & -- \\
+Stride 5 ($g = 1$)  & $0.641 \to 0.601$ & $0.846 \to 0.621$ & $0.872 \to 0.620$ & $0.622 \to 0.596$ \\
+Stride 8 ($g = 1$)  & $0.699 \to 0.628$ & $0.926 \to 0.643$ & $0.923 \to 0.657$ & $0.651 \to 0.616$ \\
 \bottomrule
 \end{tabular}
 \caption{NN5 mean RMSSE over windows O1 and O2 and ten seeds (stride 14:
-three seeds).}
+three seeds). Each entry is without $\to$ with covariates.}
 \label{tab:stride-nn5}
 \end{table}
 
@@ -598,7 +618,7 @@ seeds). Each point is one issue day; the mean of the six untrained days is the
 
 From the trained weekday, every family about matches the coprime model with
 covariates and beats it without them; there the covariate effect is $-0.017$
-to $+0.002$. From the other six weekdays the error rises by 55--90\%. Unlike on
+to $+0.002$. From the other six weekdays the error rises by 56--91\%. Unlike on
 M5, the off-phase covariate effect is small too: with ten seeds its across-seed
 SD is 0.008--0.014 RMSSE, of the same order as at the coprime strides
 (0.004--0.036). Non-identification permits seed dependence but does not force
@@ -608,13 +628,14 @@ it.
 \label{sec:stride-families}
 
 \begin{table}[H]
-\centering\small
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
 \begin{tabular}{lccccc}
 \toprule
 Cell ($g$) & Mamba & MLP & LSTM & S4D & PatchTST \\
 \midrule
 Stride 7 ($g = 7$)          & 1.367 / 1.519 & 1.225 / 1.401 & 1.379 / 1.554 & 1.440 / 1.461 & 1.202 / 1.133 \\
-Stride 7, aligned ($g = 7$) & \textbf{0.593} / 0.568 & \textbf{0.581} / 0.566 & \textbf{0.592} / 0.573 & \textbf{0.591} / 0.572 & \textbf{0.581} / 0.559 \\
+Aligned ($g = 7$)           & \textbf{0.593} / 0.568 & \textbf{0.581} / 0.566 & \textbf{0.592} / 0.573 & \textbf{0.591} / 0.572 & \textbf{0.581} / 0.559 \\
 Stride 5 ($g = 1$)          & 0.839 / 0.569 & 0.762 / 0.574 & 0.744 / 0.570 & 0.990 / 0.598 & 0.740 / 0.566 \\
 Stride 8 ($g = 1$)          & -- & 0.779 / 0.590 & 0.764 / 0.587 & 1.026 / 0.615 & -- \\
 Stride 1 ($g = 1$)          & -- & 0.734 / 0.568 & 0.707 / 0.550 & 0.816 / 0.578 & -- \\
@@ -624,8 +645,8 @@ Stride 7                    & 1.490 & 1.405 & 1.541 & 1.455 & 1.143 \\
 Stride 5                    & 0.596 & 0.587 & 0.591 & 0.617 & 0.585 \\
 \midrule
 \multicolumn{6}{l}{\emph{Remedies at stride 7}} \\
-Random offset per series    & -- & 0.767 / 0.575 & 0.753 / 0.569 & 1.008 / 0.595 & -- \\
-Uniformly random windows    & -- & 0.770 / 0.580 & 0.757 / 0.584 & 1.011 / 0.616 & -- \\
+Random offset per series & -- & 0.767 / 0.575 & 0.753 / 0.569 & 1.008 / 0.595 & -- \\
+Uniform random windows   & -- & 0.770 / 0.580 & 0.757 / 0.584 & 1.011 / 0.616 & -- \\
 \midrule
 \multicolumn{6}{l}{\emph{Matched to stride 7 in window count and gradient steps}} \\
 Stride 7, covariates        & -- & 1.335 & 1.553 & 1.490 & -- \\
@@ -635,7 +656,8 @@ Stride 5                    & -- & 0.780 / 0.575 & 0.779 / 0.591 & 1.045 / 0.621
 \caption{M5 CA\_1 mean WRMSSE, without / with covariates, over windows O1 and
 O2 and the seeds (strides 7, 5, aligned and weekday-only: five seeds $\times$
 two windows, Mamba weekday-only three seeds; other rows: three seeds $\times$
-two windows). Bold: best cell without covariates.}
+two windows). ``Aligned'': stride 7 issued from the trained weekday. Bold: best
+cell without covariates.}
 \label{tab:stride-families}
 \end{table}
 
@@ -699,42 +721,61 @@ weakness; the aligned control does not.
 \section{Ten M5 stores}
 \label{sec:stride-stores}
 
-Everything above is on store CA\_1. Table~\ref{tab:stride-stores} repeats the
+Everything above is on store CA\_1. Tables~\ref{tab:stride-stores} and~\ref{tab:stride-stores-effect} repeat the
 stride-7, aligned and stride-5 cells on all ten stores, with three seeds and two
 windows per store; on the nine other stores these runs were pre-specified.
 Figure~\ref{fig:stride-stores} shows the covariate effect store by store.
 
 \begin{table}[H]
-\centering\small
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
 \begin{tabular}{lccccc}
 \toprule
- & MLP & LSTM & S4D & PatchTST & Mamba \\
+ & \multicolumn{3}{c}{WRMSSE, none / covariates} & \multicolumn{2}{c}{Stores in which} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-6}
+ & & Stride 7, & & stride 7 is worse & aligned beats \\
+Family & Stride 7 & aligned & Stride 5 & (P1 / P2) & stride 5 \\
 \midrule
-\multicolumn{6}{l}{\emph{WRMSSE without / with covariates, mean over stores}} \\
-Stride 7          & 1.22 / 1.58 & 1.36 / 1.52 & 1.38 / 1.45 & 1.20 / 1.15 & 1.41 / 1.55 \\
-Stride 7, aligned & 0.72 / 0.71 & 0.73 / 0.72 & 0.74 / 0.73 & 0.72 / 0.70 & 0.59 / 0.56 \\
-Stride 5          & 0.87 / 0.72 & 0.85 / 0.72 & 1.03 / 0.75 & 0.84 / 0.71 & 0.91 / 0.68 \\
-\midrule
-Stores with stride 7 worse than 5 (P1 / P2) & 10 / 10 & 10 / 10 & 10 / 10 & 10 / 10 & 3 / 3 \\
-Stores with aligned better than stride 5, no cov. & 10 & 10 & 10 & 10 & 1 of 1 \\
-\midrule
-\multicolumn{6}{l}{\emph{Covariate effect, mean over stores [range of store means]}} \\
-Stride 7          & $+0.36$ [0.08, 0.80] & $+0.17$ [$-0.01$, 0.39] & $+0.07$ [$-0.12$, 0.26] & $-0.05$ [$-0.14$, 0.02] & $+0.14$ [0.05, 0.24] \\
-Stride 7, aligned & $-0.01$ & $-0.01$ & $-0.02$ & $-0.02$ & $-0.03$ \\
-Stride 5          & $-0.15$ [$-0.24$, $-0.01$] & $-0.13$ [$-0.26$, 0.00] & $-0.28$ [$-0.42$, $-0.10$] & $-0.13$ [$-0.23$, $-0.01$] & $-0.22$ [$-0.26$, $-0.15$] \\
-\midrule
-\multicolumn{6}{l}{\emph{Across-seed SD of the covariate effect, median over stores and windows}} \\
-Stride 7          & 0.189 & 0.190 & 0.273 & 0.066 & 0.171 \\
-Stride 7, aligned & 0.005 & 0.013 & 0.015 & 0.007 & 0.018 \\
-Stride 5          & 0.005 & 0.014 & 0.017 & 0.008 & 0.027 \\
+MLP      & 1.22 / 1.58 & 0.72 / 0.71 & 0.87 / 0.72 & 10 / 10 & 10 \\
+LSTM     & 1.36 / 1.52 & 0.73 / 0.72 & 0.85 / 0.72 & 10 / 10 & 10 \\
+S4D      & 1.38 / 1.45 & 0.74 / 0.73 & 1.03 / 0.75 & 10 / 10 & 10 \\
+PatchTST & 1.20 / 1.15 & 0.72 / 0.70 & 0.84 / 0.71 & 10 / 10 & 10 \\
+Mamba    & 1.41 / 1.55 & 0.59 / 0.56 & 0.91 / 0.68 & 3 / 3   & 1 of 1 \\
 \bottomrule
 \end{tabular}
-\caption{M5, all ten stores, windows O1 and O2, seeds 42, 1 and 7. Mamba was
-run on three stores (CA\_1, TX\_1, WI\_1; TX\_1 and WI\_1 at O1 only, without
-the aligned cell), so its aligned row is CA\_1 alone. The pre-specified
-confirmatory tests (P1, P2) use the nine stores other than CA\_1, with the store
-as the unit: $p = 1/512$ in every family, Holm-corrected $p = 0.023$.}
+\caption{M5, all ten stores: mean WRMSSE over stores, windows O1 and O2, seeds
+42, 1 and 7. P1: stride 7 worse than stride 5 without covariates; P2: with
+covariates. ``Aligned beats stride 5'' compares the two without covariates.
+Mamba was run on three stores (CA\_1, TX\_1, WI\_1; TX\_1 and WI\_1 at O1
+only, without the aligned cell), so its aligned entries are CA\_1 alone. The
+pre-specified confirmatory tests (P1, P2) use the nine stores other than
+CA\_1, with the store as the unit: $p = 1/512$ in every family,
+Holm-corrected $p = 0.023$.}
 \label{tab:stride-stores}
+\end{table}
+
+\begin{table}[H]
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lcccccc}
+\toprule
+ & \multicolumn{3}{c}{Covariate effect, mean over stores [range]} & \multicolumn{3}{c}{Across-seed SD, median} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+Family & Stride 7 & Aligned & Stride 5 & Stride 7 & Aligned & Stride 5 \\
+\midrule
+MLP      & $+0.36$ [0.08, 0.80]      & $-0.01$ & $-0.15$ [$-0.24$, $-0.01$] & 0.189 & 0.005 & 0.005 \\
+LSTM     & $+0.17$ [$-0.01$, 0.39]   & $-0.01$ & $-0.13$ [$-0.26$, 0.00]    & 0.190 & 0.013 & 0.014 \\
+S4D      & $+0.07$ [$-0.12$, 0.26]   & $-0.02$ & $-0.28$ [$-0.42$, $-0.10$] & 0.273 & 0.015 & 0.017 \\
+PatchTST & $-0.05$ [$-0.14$, 0.02]   & $-0.02$ & $-0.13$ [$-0.23$, $-0.01$] & 0.066 & 0.007 & 0.008 \\
+Mamba    & $+0.14$ [0.05, 0.24]      & $-0.03$ & $-0.22$ [$-0.26$, $-0.15$] & 0.171 & 0.018 & 0.027 \\
+\bottomrule
+\end{tabular}
+\caption{M5, all ten stores: covariate effect ($\Delta$ WRMSSE, covariates
+minus none), windows O1 and O2, seeds 42, 1 and 7. Left: mean over stores,
+with the range of the store means in brackets. Right: across-seed SD of the
+effect, median over stores and windows. ``Aligned'' is stride 7 issued from the
+trained weekday; for Mamba it is CA\_1 alone (Table~\ref{tab:stride-stores}).}
+\label{tab:stride-stores-effect}
 \end{table}
 
 \begin{figure}[H]
@@ -744,7 +785,8 @@ as the unit: $p = 1/512$ in every family, Holm-corrected $p = 0.023$.}
 O2 averaged). Markers: mean over seeds 42, 1 and 7; lines: range over those
 seeds. At stride~7 the effect is mostly harmful and its seed range wide in
 every store; on-phase and at stride~5 it is small or helpful and the seeds
-agree. Mamba, run on three stores, is in Table~\ref{tab:stride-stores}.}
+agree. Mamba, run on three stores, is in Tables~\ref{tab:stride-stores}
+and~\ref{tab:stride-stores-effect}.}
 \label{fig:stride-stores}
 \end{figure}
 
@@ -818,7 +860,7 @@ seeds.}
 \section{Removing the unidentified component}
 \label{sec:stride-surgery}
 
-the corollary of Section~\ref{sec:stride-theory} can be tested on the trained models directly.
+the corollary of Section~\ref{sec:stride-theory} can be probed on the trained models directly.
 For each covariate model of the MLP, LSTM, S4D and PatchTST families, on all
 ten stores, we rebuild its training windows and form the design matrix of the
 slot biases and the calendar weights of the shared covariate head: the
@@ -826,10 +868,17 @@ two-way design of Section~\ref{sec:stride-theory}, with all 15 calendar features
 held fixed. Its null space
 $N$ contains exactly the free directions of the identifiability result.
 We replace the head's parameters $\theta$ by $\theta - N^\top N \theta$, which
-moves the free component to zero and nothing else. We then check that every
-training-window forecast is unchanged (it is, in all 672 runs, to numerical
-precision) and re-score the test window. This removes only what the training
-data left undetermined; it is not a fit to the test data.
+sets the free component to zero and nothing else. By construction this leaves
+every training-window forecast unchanged; the check that it does (in every run)
+only confirms that the null space was computed correctly. We then re-score the
+test window. This is a sensitivity analysis, not a fit to the test data.
+
+Per family the runs are: the nine other stores $\times$ seeds 42, 1, 7
+$\times$ O1, O2 $\times$ strides 7 and 5 (108); CA\_1 seeds 42, 1, 7, 3, 11
+$\times$ O1, O2, O4, O5 $\times$ strides 7 and 5 (40); and the weekday-only
+cells at O1 and O2 (20), 168 per family and 672 in all. One PatchTST run
+(CA\_1, stride 5, O1, seed 42) could not be rebuilt to reproduce its saved
+forecasts (maximum difference 0.022 unit sales) and is excluded, leaving 671.
 
 \begin{table}[H]
 \centering\small
@@ -838,7 +887,7 @@ data left undetermined; it is not a fit to the test data.
  & & \multicolumn{2}{c}{Covariate effect, CA\_1} & Variance & $r$(change, \\
 Family & Stride & before & after & removed & effect) \\
 \midrule
-MLP      & 7 & $+0.18$ (0.16) & $-0.47$ (0.06) & 87\% & $-0.85$ \\
+MLP      & 7 & $+0.18$ (0.16) & $-0.47$ (0.06) & 84\% & $-0.86$ \\
          & 5 & $-0.19$ (0.007) & unchanged & -- & -- \\
 LSTM     & 7 & $+0.18$ (0.24) & $+0.80$ (0.77) & $<0$ & $+0.88$ \\
          & 5 & $-0.17$ (0.013) & unchanged & -- & -- \\
@@ -854,24 +903,24 @@ the across-seed SD in brackets, windows O1 and O2 averaged. ``Variance
 removed'' is the share of across-seed variance that disappears. The last column
 correlates, over all stride-7 runs on all stores, the change made by the
 surgery with the original effect. At stride~5 no test WRMSSE changes at the
-third decimal.}
+third decimal. The excluded PatchTST stride-5 run is included in the
+``before'' entry of that row, which the surgery does not change.}
 \label{tab:stride-surgery}
 \end{table}
 
 Three results follow (Table~\ref{tab:stride-surgery}).
 \begin{itemize}[noitemsep]
-  \item \textbf{The free component matters exactly where the corollary says.}
+  \item \textbf{Off-phase forecasts are sensitive to the free component.}
         At stride~5 there is no free component, and the surgery changes no
-        test forecast. At stride~7 it leaves the training forecasts untouched
-        but moves the test WRMSSE by up to 1.2 (MLP), 1.6 (LSTM), 1.9 (S4D) and
+        test forecast. At stride~7 it moves the test WRMSSE by up to 1.2 (MLP), 1.6 (LSTM), 1.9 (S4D) and
         0.2 (PatchTST). The off-phase forecast therefore depends heavily on
         parameters that the training data do not determine.
   \item \textbf{For the MLP the free component carries most of the seed
-        dependence.} Setting it to zero removes 87\% of the across-seed
+        dependence.} Setting it to zero removes 84\% of the across-seed
         variance of the covariate effect on CA\_1 (88\% with weekday-only
         covariates) and a median of 72\% within the other nine stores, and turns
         the average effect from harmful ($+0.18$) to helpful ($-0.47$). The
-        change correlates with the original effect at $r = -0.85$: seeds that
+        change correlates with the original effect at $r = -0.86$: seeds that
         were harmed most are corrected most.
   \item \textbf{For the other families it does not.} Zero is only one point
         in the free set, and for the LSTM and S4D it is a worse point than where
@@ -883,13 +932,16 @@ Three results follow (Table~\ref{tab:stride-surgery}).
         removing that component alone does not undo the damage.
 \end{itemize}
 
-The surgery therefore confirms the corollary as stated: the off-phase forecast
-depends on the free component and the on-phase and coprime forecasts do not.
+The surgery is therefore consistent with the corollary: the off-phase forecast
+depends strongly on the free component, and forecasts at the coprime stride do
+not depend on it at all.
 It also bounds what the theory explains. The seed dependence of the covariate
 effect is a property of the whole trained network, and only in the MLP does it
 sit mostly in the free directions of the head. An earlier, coarser experiment
-points the same way: switching the covariate input off at inference in trained
-stride-7 Mamba models recovers on average 38\% of the damage, so most of it lies
+points the same way: in the four stride-7 Mamba runs that covariates harmed
+(seeds 42 and 1, O1 and O2), setting the covariate input to zero at inference
+recovers 38\% of the summed damage (per run 52\%, 48\%, 35\% and 10\%;
+for seed 7, which covariates helped, it makes the forecast worse), so most of it lies
 in a backbone fitted alongside unidentified weights. The identifiability result
 explains why the covariates cannot be learned under aliasing, and hence why
 the data cannot correct this damage; it does not by itself predict how large
@@ -1038,7 +1090,8 @@ coprime stride, under which every series meets every phase, is the safe choice.
 compute $g = \gcd(s, P)$ for every seasonal period and, if it exceeds one,
 issue forecasts from every phase of a seasonal cycle and report the error by
 issue phase. An aliased model shows a step, low at the trained phases and high
-elsewhere (on NN5 about 0.6 against 1.1--1.2 RMSSE). Saleem et
+elsewhere (on NN5 about 0.6 against 1.1--1.2 RMSSE for the MLP, LSTM and S4D,
+and 0.93--0.94 for PatchTST). Saleem et
 al.~\citep{saleem2026phase} report error by issue hour in the same spirit. A
 formal test, which calibrates the phase dependence against coprime controls of
 the same family, is given in the accompanying paper; it is secondary, because
@@ -1063,8 +1116,9 @@ introduce bias in the forecasts''. The risk comes through options and tuning:
         whenever the window length is a multiple of the period;
   \item the Vertex AI documentation recommends stride 7 to ``limit forecasting
         to a single day of the week''~\citep{vertexai2026forecasting};
-  \item one foundation-model fine-tuning tool uses non-overlapping windows by
-        default~\citep{shi2025timemoe}.
+  \item the fine-tuning script of the Time-MoE foundation
+        model~\citep{shi2025timemoe} sets the stride to the window length unless
+        one is given, so its windows do not overlap~\citep{timemoe2025code}.
 \end{itemize}
 
 \begin{table}[H]

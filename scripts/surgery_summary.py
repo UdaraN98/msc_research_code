@@ -43,7 +43,8 @@ def nocov_wrmsse(run: str) -> float | None:
 
 def main():
     d = pd.concat([pd.read_csv(f) for f in glob.glob(str(ROOT / 'artifacts/stride_study/surgery/surgery_*.csv'))])
-    d = d.drop_duplicates('run')
+    # one run can sit in two trees (artifacts/stride and stride_cuda); count it once
+    d = d.drop_duplicates(['store', 'model', 'origin', 'cell', 'seed'])
     d['nocov'] = [nocov_wrmsse(r) for r in d['run']]
     d = d.dropna(subset=['nocov'])
     d['before'] = d['wrmsse'] - d['nocov']

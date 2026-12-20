@@ -1,10 +1,315 @@
-# M5 Hierarchical Forecasting Baselines
+# Stride aliasing in deep forecasters, and SSM baselines on M5
 
-Implementations for:
-> **"Benchmarking Structured State-Space Models for Hierarchical Retail Demand Forecasting on the M5 Dataset"**  
-> PGDip Research — Udara Nilupul
+Code for an MSc-by-research project (University of Moratuwa) and two papers:
+
+| Paper | Source | Question |
+|---|---|---|
+| **Main:** "Calendar Covariates Cannot Repair Stride Aliasing" | [`paper/main.tex`](paper/main.tex) (thesis chapter 5) | What happens when the training-window stride shares a factor with the seasonal period, and why calendar covariates do not fix it |
+| **Secondary:** "Parity, Not Superiority: State Space Models, LightGBM and Hierarchical Reconciliation on One M5 Store" | [`paper_secondary/main.tex`](paper_secondary/main.tex), notes in [`paper_secondary/NOTES.md`](paper_secondary/NOTES.md) | Can state space models match LightGBM on hierarchical M5 data, and does reconciliation help |
+
+To cite the code, see [`CITATION.cff`](CITATION.cff).
+
+> **Results history.** The sections below "Project history" record earlier
+> work. Every SSM number there was produced before the stride bug was found and
+> is superseded (see the warning in that section). The current numbers are in
+> the papers and in `artifacts/stride_study/`.
 
 ---
+
+## 1. Setup
+
+1. Install [uv](https://docs.astral.sh/uv/) (`brew install uv` or `pip install uv`).
+2. From the repository root:
+
+   ```bash
+   uv sync                       # Python 3.13; versions pinned in uv.lock
+   uv run pytest tests/ -q       # unit tests
+   ```
+
+3. Pick a device for training with `M5_DEVICE=cpu|mps|cuda`. The papers' runs
+   used Apple MPS and NVIDIA CUDA.
+   - CPU works but is slow for Mamba.
+   - The simple benchmarks and every analysis script need only a CPU.
+
+Every command below is run from the repository root, as
+`uv run python scripts/<name>.py`.
+
+## 2. Data
+
+None of the datasets is redistributed here. `data/` is filled locally.
+
+- **M5** (Kaggle, "M5 Forecasting - Accuracy").
+  1. Accept the competition rules on Kaggle.
+  2. Put an API token in `~/.kaggle/kaggle.json`.
+  3. Download, by either route:
+
+     ```bash
+     # either: download and build CA_1 in one step
+     uv run python scripts/run_pipeline.py
+     # or: download by hand
+     kaggle competitions download -c m5-forecasting-accuracy -p data/raw
+     unzip data/raw/m5-forecasting-accuracy.zip -d data/raw
+     ```
+
+  The files used are `sales_train_evaluation.csv`, `calendar.csv` and
+  `sell_prices.csv`.
+  - `run_pipeline.py` builds `data/processed/` for store CA_1: features, S
+    matrix, series ordering and hierarchy levels.
+  - Build the other nine stores with:
+
+    ```bash
+    uv run python scripts/prepare_store.py CA_2 CA_3 CA_4 TX_1 TX_2 TX_3 WI_1 WI_2 WI_3
+    ```
+
+    This writes `data/processed/stores/<STORE>/`. Existing files are kept.
+- **NN5** (Zenodo record 4656117, 111 ATMs, daily) and **electricity**
+  (UCI ElectricityLoadDiagrams20112014, hourly) download on first use. The
+  code is in `m5_baselines/data/nn5.py` and `m5_baselines/data/electricity.py`,
+  and the files go to `data/raw/nn5/` and `data/raw/electricity/`.
+
+**Evaluation windows.** These are 28-day test windows for M5 and NN5, and 24
+hours for electricity.
+
+| Dataset | Windows | Role |
+|---|---|---|
+| M5 | O1 = d_1858–1885, O2 = d_1886–1913 | development |
+| M5 | O4, O5 | added later for replication; not confirmatory |
+| M5 | O3 = d_1914–1941 | Kaggle public leaderboard window; not used in the main paper |
+| NN5 | test weeks from Mon 1997-11-03 (O1), 1998-01-19 (O2), 1998-02-23 (O3) | O1, O2 development; O3 held out |
+| Electricity | O1, O2 = 2014-11-18 / 11-25; O3 = 2014-12-02 | development; O3 held out |
+
+The confirmatory tests and their held-out windows were fixed in advance in
+[`artifacts/stride_study/PRESPEC_REVIEW_EXPERIMENTS.md`](artifacts/stride_study/PRESPEC_REVIEW_EXPERIMENTS.md).
+
+## 3. Reproducing the main paper (stride aliasing)
+
+Training writes to `artifacts/` (git-ignored). Each run directory holds:
+- a `stage1_summary.json`;
+- the forecasts;
+- a provenance manifest (git SHA, config, seed).
+
+Every analysis step reads only these saved files, so steps 3.4–3.7 can be
+rerun without retraining. The summaries they produce are committed under
+`artifacts/stride_study/`, `artifacts/mechanism/` and `artifacts/detection/`.
+
+**Cells.** Each cell is one training configuration. The config file is
+`configs/stride_<cell>.yaml` for M5, `nn5_stride_<cell>.yaml` for NN5 and
+`elec_stride_<cell>.yaml` for electricity.
+
+| Cell | Meaning |
+|---|---|
+| `s7_nocov`, `s7_cov` | stride 7 (aliased with the week), without / with calendar covariates |
+| `s5_*`, `s8_*` | coprime strides |
+| `s14_*` | stride 14 (g = 7, half the windows) |
+| `s1_*` | stride 1 |
+| `s7r_*`, `s7u_*` | stride 7 with random or uniform window offsets (remedies) |
+| `*_wd` | weekday covariates only |
+| `*_emb_*` | with a learned series embedding |
+| electricity `s24`, `s12`, `s8` / `s25`, `s23` | aliased / coprime with P = 24 |
+
+**Model families** (`--model` / `MODEL=`): `mlp_global`, `lstm_global`,
+`s4_global` (S4D), `patchtst_global` and `mamba_global`.
+
+### 3.1 Synthetic study (CPU)
+
+```bash
+uv run python scripts/synthetic_phase_lock.py          # --quick for a smoke test
+```
+
+→ `artifacts/synthetic/phase_lock_summary.md`. This covers dose-response and
+the exact rotation for P = 7, 12 and 24.
+
+### 3.2 Training runs
+
+Each run uses its own Python interpreter. Shared process state once silently
+corrupted a sweep (see "Reproducible regeneration" under Project history).
+- The driver refuses to start on a dirty git tree, so that every manifest
+  records an exact commit. Commit first.
+- `RESUME=1` skips completed runs.
+
+```bash
+# M5 store CA_1, default: Mamba, cells s7/s5 x nocov/cov, windows O1 O2, seeds 42 1 7
+./scripts/run_stride_study.sh
+MODEL=lstm_global CELLS="s7_nocov s7_cov s5_nocov s5_cov" ./scripts/run_stride_study.sh
+# another M5 store (after prepare_store.py)
+STORE=TX_1 MODEL=mlp_global ./scripts/run_stride_study.sh
+# NN5 and electricity
+DATASET=nn5 MODEL=lstm_global ./scripts/run_stride_study.sh
+DATASET=electricity MODEL=lstm_global ./scripts/run_stride_study.sh
+# one run by hand
+uv run python scripts/train_stage1.py --model lstm_global \
+    --config configs/stride_s5_cov.yaml --origin O1 --seed 42 --artifacts-dir <dir>
+```
+
+The header of [`scripts/run_stride_study.sh`](scripts/run_stride_study.sh)
+documents `MODEL`, `CELLS`, `ORIGINS`, `SEEDS`, `STORE`, `DATASET` and the
+output layout.
+
+**Pre-specified runs.** These are the nine other stores, windows O3–O5,
+PatchTST and ten seeds. They run from a single job list that can be shared
+between machines:
+
+```bash
+uv run python scripts/fleet.py init                     # once, on a clean tree
+uv run python scripts/fleet.py work --host mac --workers 2
+uv run python scripts/fleet.py work --host pod --workers 6 --mamba-workers 2
+uv run python scripts/fleet.py status
+```
+
+Finished runs land in `artifacts/review_runs/runs/`. Training runs from a
+worktree of the frozen commit, so editing the tree meanwhile cannot change the
+code. For a single machine, use one host and ignore `scripts/cloud/`.
+
+**Series-embedding ablation:**
+
+```bash
+./scripts/run_embedding_ablation.sh
+```
+
+**Scale.** The paper uses about 3,600 runs: 10 M5 stores, NN5 and
+electricity, five families, and 3–10 seeds. Mamba is by far the slowest
+family.
+
+### 3.3 Simple benchmarks (CPU, about 25 minutes)
+
+```bash
+uv run python scripts/simple_benchmarks.py              # --stores / --origins / --methods / --n-jobs
+```
+
+This fits weekly seasonal naive and `statsforecast` AutoETS (season 7) per
+item for 10 stores × O1/O2. It scores them with the same WRMSSE code and
+weights as the deep models.
+
+→ `artifacts/stride_study/simple_benchmarks.{csv,md}`. The seasonal-naive
+references for NN5 and electricity are stored in each run's summary.
+
+### 3.4 Confirmatory tests and result tables
+
+```bash
+uv run python scripts/confirmatory_check.py \
+    --root artifacts/review_runs/runs --root artifacts/stride --root artifacts/stride_cuda
+uv run python scripts/aggregate_stride_study.py
+uv run python scripts/aggregate_electricity_stride.py                  # electricity
+uv run python scripts/aggregate_electricity_stride.py --dataset nn5    # NN5
+uv run python scripts/dispersion_tests.py
+uv run python scripts/covariate_dispersion.py
+uv run python scripts/aligned_control.py
+uv run python scripts/level_table.py
+uv run python scripts/embedding_summary.py
+```
+
+| Script | Output |
+|---|---|
+| `confirmatory_check.py` | `review_experiments.md`: all 24 pre-specified tests, plus the ten-store tables |
+| `aggregate_stride_study.py` | `stride_study.md`, `cells.csv`, `runs.csv`, `vs_baselines*.csv` |
+| `aggregate_electricity_stride.py` | `artifacts/stride_study/<dataset>/` (issue-hour / issue-day tables) |
+| `dispersion_tests.py`, `covariate_dispersion.py` | seed and store dispersion of the covariate effect |
+| `aligned_control.py` | `aligned_control.md`: stride 7 issued from its trained weekday |
+| `level_table.py` | `level_table.md`: error by hierarchy level |
+| `embedding_summary.py` | `embedding_ablation.md` |
+
+All outputs are in `artifacts/stride_study/` unless shown otherwise.
+
+### 3.5 Theory checks on trained models (CPU)
+
+```bash
+uv run python scripts/identifiability_check.py          # null space of the real calendar designs
+uv run python scripts/nullspace_surgery.py --discover --out artifacts/stride_study/surgery/surgery_all.csv
+uv run python scripts/surgery_summary.py                # -> artifacts/stride_study/surgery.md
+uv run python scripts/analyse_covariate_mechanism.py --stride-root artifacts/stride   # -> artifacts/mechanism/
+```
+
+### 3.6 Detection
+
+```bash
+uv run python scripts/phase_test_calibration.py         # synthetic calibration -> artifacts/detection/
+uv run python scripts/phase_test_apply.py               # NN5 -> artifacts/detection/phase_test_nn5.md
+# audit any saved forecast for a phase shift
+uv run python scripts/audit_phase.py forecasts.csv --actuals actuals.csv --period 7 --stride 7
+```
+
+### 3.7 Figures, bibliography and packaging
+
+```bash
+uv run python scripts/make_figures.py                   # paper/figures/ and thesis/figures/; checks plotted values against the tables
+uv run python scripts/paper_bib.py                      # paper/refs.bib from thesis/refs.bib
+uv run python scripts/table_widths.py paper/main.tex --textwidth-cm 16 --class-pt 12   # table widths without TeX
+uv run python scripts/make_anonymous.py --out <dir>     # anonymised copy for double-blind review
+uv run python scripts/make_supplement.py                # anonymised code supplement zip
+```
+
+- **Main paper:** compile `paper/main.tex` with pdfLaTeX and BibTeX (for
+  example on Overleaf). It uses the `elsarticle` class and `elsarticle-harv.bst`.
+- **Thesis:** the source is in `thesis/`.
+
+## 4. Reproducing the secondary paper (SSMs vs LightGBM, reconciliation)
+
+This paper uses store CA_1 only.
+
+1. **Corrected SSM runs.** These are the stride-5 + covariate cells of Mamba,
+   S4D, LSTM and MLP on O1/O2. They are the same runs as section 3.2
+   (`CELLS="s5_cov"`).
+2. **Baselines on the same windows:** LightGBM, clustered LSTM, ETS+MinT and
+   N-BEATS. Each run uses its own interpreter, on CPU only. The corrected
+   settings are listed in `artifacts/audit/BASELINE_AUDIT.md`.
+
+   ```bash
+   ./scripts/run_baselines_batch.sh                     # O1 O2 x seeds 42 1 7 -> artifacts/baselines/
+   ```
+
+3. **Reconciliation study** (window O3). It compares five post-hoc methods
+   and seven trainable Stage-2 losses against bottom-up, on a phase-corrected
+   Mamba backbone. Seeds 42, 1 and 7 are run.
+   - `run_full_pipeline.sh` trains the backbone with
+     `configs/exp_G_phasefix.yaml`, writing to `artifacts/G15_seed<seed>/`.
+   - It then runs `run_reconciliation_study.py` on it, writing to
+     `artifacts/G15_study/seed_<seed>/`.
+
+   ```bash
+   ./scripts/run_full_pipeline.sh
+   uv run python scripts/aggregate_reconciliation_seeds.py --study-dir artifacts/G15_study --seeds 42 1 7
+   uv run python scripts/rescore_reconciliation_r2.py              # exact-WRMSSE significance test
+   ```
+
+   Caveat: the study loops over the trainable losses in one interpreter, so it
+   predates the one-process-per-run rule (see `paper_secondary/NOTES.md`).
+
+4. **Paper analyses** (rescore saved forecasts; no training):
+
+   ```bash
+   uv run python paper_secondary/analysis/families_vs_baselines.py
+   uv run python paper_secondary/analysis/level_means.py
+   uv run python paper_secondary/analysis/verify_o3_parity.py
+   ```
+
+   [`paper_secondary/NOTES.md`](paper_secondary/NOTES.md) maps every number in
+   that paper to its source file and lists known inconsistencies.
+
+## 5. Repository layout
+
+```
+m5_baselines/     package: data loaders, hierarchy (S matrix), features, models
+                  (SSMGlobalBase + Mamba / S4D / LSTM / MLP / PatchTST, baselines),
+                  WRMSSE and significance tests, provenance manifests
+scripts/          every entry point above
+configs/          YAML configs: stride_*, nn5_stride_*, elec_stride_* (stride study),
+                  default.yaml (shared base), exp_* (earlier experiments)
+tests/            pytest suite
+artifacts/        run outputs (git-ignored) and committed summaries:
+                  stride_study/, mechanism/, detection/, synthetic/, audit/
+paper/            main paper (elsarticle); figures/ are generated by make_figures.py
+paper_secondary/  secondary paper, its analysis scripts and derived tables
+thesis/           MSc thesis
+supplement/       README for the anonymised code supplement
+```
+
+---
+
+# Project history (June–September 2026)
+
+The sections below describe the original baseline and SSM work packages. The
+code they describe is still used. Their **results are superseded**: see the
+warning under "Phase 4 — Summary".
 
 ## Baselines implemented
 

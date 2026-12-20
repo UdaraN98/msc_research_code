@@ -202,11 +202,13 @@ tests hold (`artifacts/stride_study/review_experiments.md`).
      weighted 1/4. The text states that the values are not comparable with the
      leaderboard.
 3. **Theory explains less than implied.** — **Done; partly confirms the reviewer.**
-   - Null-space surgery on 672 runs (`surgery.md`): training forecasts are unchanged
-     and stride-5 test forecasts are unchanged. Off-phase test WRMSSE moves by up to
-     1.9. This confirms Cor. 1 directly.
-   - The free component carries 87% of the seed variance for the MLP (median 72% across
-     stores), but not for the LSTM, S4D or PatchTST.
+   - Null-space surgery on 671 runs (`surgery.md`; 672 before the round-2 correction,
+     see `CHANGELOG_round2.md`): training forecasts are unchanged by construction and
+     stride-5 test forecasts are unchanged. Off-phase test WRMSSE moves by up to 1.9.
+     Round 2 reframes this as a sensitivity analysis consistent with Cor. 1.
+   - The free component carries 84% of the seed variance for the MLP (87% before the
+     round-2 correction; median 72% across stores), but not for the LSTM, S4D or
+     PatchTST.
    - The AdamW claim is removed. The abstract no longer implies the theory explains
      the instability. A limitation and a future-work item were added.
 4. **Remedy vs series identity.** — **Done; the reviewer was right.**

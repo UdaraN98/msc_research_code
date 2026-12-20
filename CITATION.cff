@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+message: "If you use this code, please cite it as below."
+title: "Code for: Calendar Covariates Cannot Repair Stride Aliasing"
+type: software
+# [AUTHOR: author list] -- replace the placeholder entry below (family-names,
+# given-names, affiliation, orcid) before the release is archived.
+authors:
+  - name: "[AUTHOR: author list]"
+version: "v1.0.0-paper"
+# [AUTHOR: insert DOI after minting] -- add the line
+#   doi: "10.5281/zenodo.XXXXXXX"
+# once Zenodo has minted it for the release.
+repository-code: "https://github.com/UdaraN98/msc_research_code"
+license: "[AUTHOR: choose a licence and add a LICENSE file]"
+keywords:
+  - forecasting
+  - stride aliasing
+  - calendar covariates
+  - identifiability
+  - M5
